@@ -181,14 +181,30 @@ static float row_center_y(const App *a, int k) {
     return (float)(66 + 2 + k * rh) + (float)rh / 2.0f;
 }
 
-/* 字号选择面板：每行高度与行心坐标（与 app.c draw_font_picker 一致） */
-static int picker_row_h(const App *a) {
+/* 统一「字体设置」面板布局（与 app.c draw_settings_* 一致，用于定位点击坐标） */
+#define SETTINGS_TABS_DY 64
+#define SETTINGS_TABS_H 44
+#define SETTINGS_CONTENT_DY 124
+
+static float settings_tab_x(int i) {
+    int w = 552;
+    int tw = (w - 32) / 3;
+    return (float)(24 + 16 + i * tw + tw / 2);
+}
+static float settings_tab_y(void) { return (float)(68 + SETTINGS_TABS_DY + 22); }
+
+static int settings_avail_h(const App *a, int extra_bottom) {
     int hu = app_hu_of(a);
     int y = 68, h = hu - y - 22;
-    if (h < 240) h = 240;
-    int ry0 = y + 66;
-    int avail = y + h - 10 - ry0;
-    int row_h = avail / 10;
+    if (h < 300) h = 300;
+    int ct = y + SETTINGS_CONTENT_DY;
+    int avail = y + h - 10 - ct - extra_bottom;
+    if (avail < 200) avail = 200;
+    return avail;
+}
+
+static int picker_row_h(const App *a) {
+    int row_h = settings_avail_h(a, 0) / 10;
     if (row_h > 76) row_h = 76;
     return row_h;
 }
@@ -196,11 +212,28 @@ static int picker_row_h(const App *a) {
 static float picker_row_cy(const App *a, int idx) {
     int hu = app_hu_of(a);
     int y = 68, h = hu - y - 22;
-    if (h < 240) h = 240;
-    int ry0 = y + 66;
-    int avail = y + h - 10 - ry0;
+    if (h < 300) h = 300;
+    int ct = y + SETTINGS_CONTENT_DY;
+    int avail = settings_avail_h(a, 0);
     int row_h = picker_row_h(a);
-    int start = ry0 + (avail - row_h * 10) / 2;
+    int start = ct + (avail - row_h * 10) / 2;
+    return (float)(start + idx * row_h) + (float)row_h / 2.0f;
+}
+
+static int weight_row_h(const App *a) {
+    int row_h = settings_avail_h(a, 32) / 5;
+    if (row_h > 96) row_h = 96;
+    return row_h;
+}
+
+static float weight_row_cy(const App *a, int idx) {
+    int hu = app_hu_of(a);
+    int y = 68, h = hu - y - 22;
+    if (h < 300) h = 300;
+    int ct = y + SETTINGS_CONTENT_DY;
+    int avail = settings_avail_h(a, 32);
+    int row_h = weight_row_h(a);
+    int start = ct + (avail - row_h * 5) / 2;
     return (float)(start + idx * row_h) + (float)row_h / 2.0f;
 }
 
@@ -213,16 +246,16 @@ static float menu_row_cy(int i) { return (float)(66 + 6 + i * 58 + 29); }
 #define DOTS_X 540.0f
 #define DOTS_Y 31.0f
 
-/* 选择字体面板布局（与 app.c draw_fontface_picker 一致，用于定位点击坐标） */
+/* 字体设置面板「字体」标签布局（与 app.c draw_settings_font_tab 一致） */
 static int fontface_rows_of(const App *a) {
     int hu = app_hu_of(a);
     int y = 68, h = hu - y - 22;
     if (h < 300) h = 300;
-    int list_top = y + 66;
+    int list_top = y + SETTINGS_CONTENT_DY;
     int pager_h = 56;
     int avail = y + h - 10 - list_top - pager_h;
     if (avail < 120) avail = 120;
-    int rows = avail / 62;
+    int rows = avail / 58;
     if (rows > 10) rows = 10;
     if (rows < 4) rows = 4;
     return rows;
@@ -232,7 +265,7 @@ static float fontface_row_cy(const App *a, int k) {
     int hu = app_hu_of(a);
     int y = 68, h = hu - y - 22;
     if (h < 300) h = 300;
-    int list_top = y + 66;
+    int list_top = y + SETTINGS_CONTENT_DY;
     int pager_h = 56;
     int avail = y + h - 10 - list_top - pager_h;
     if (avail < 120) avail = 120;
@@ -280,6 +313,22 @@ static int body_px(const App *a) {
             if (ln->type == 0 && ln->bold == 0 && ln->text && *ln->text) return ln->px;
         }
     return 0;
+}
+
+/* 当前正文行的字重风格码（取文本行里出现最多的风格，正文行数远多于标题/元信息） */
+static int body_style(const App *a) {
+    int cnt[8];
+    memset(cnt, 0, sizeof(cnt));
+    for (int pg = 0; pg < a->nrpages; pg++)
+        for (int i = 0; i < a->rpages[pg].n; i++) {
+            RLine *ln = &a->rpages[pg].lines[i];
+            if (ln->type == 0 && ln->text && *ln->text && ln->bold >= 0 && ln->bold < 8)
+                cnt[ln->bold]++;
+        }
+    int best = 0;
+    for (int i = 1; i < 8; i++)
+        if (cnt[i] > cnt[best]) best = i;
+    return best;
 }
 
 /* 所有页的排版行都应位于页脚（页码）上方 */
@@ -413,11 +462,12 @@ int main(int argc, char **argv) {
     CHECK(app.rpages[0].n > 0, "首页有排版行");
     CHECK(text_fits_footer(&app), "正文排版不压页脚页码");
 
-    /* 2. 字号选择模式：⋯ → 字体大小 → 选档位（80% / 60% / 150% / 100%） */
+    /* 2. 统一字体设置面板：⋯ → 字体设置 → 字号标签（80% / 60% / 150% / 100%） */
     {
         int nr100 = app.nrpages;
         int px100 = body_px(&app);
         CHECK(app.font_pct == 100, "默认阅读字号 100%");
+        CHECK(app.font_weight == FONT_WEIGHT_DEFAULT, "默认阅读粗细 常规");
         CHECK(px100 > 0, "正文有实际像素字号");
 
         /* ⋯ 打开菜单，点外面关闭且不翻页 */
@@ -432,23 +482,24 @@ int main(int argc, char **argv) {
         pc.label = "menu_back_key";
         app_key(&app, APP_KEY_BACK);
         CHECK(app.reader_panel == 0 && app.screen == SCREEN_READER, "返回键先关闭浮层");
-        /* 打开字号选择面板并取消 */
+        /* 菜单只剩 4 项：上一篇 / 下一篇 / 保存离线 / 字体设置；打开统一面板并返回 */
         pc.capture = 0;
-        tap_u(&app, &pc, "menu_to_picker", DOTS_X, DOTS_Y);
-        tap_u(&app, &pc, "picker_cancel", MENU_FONT_ROW_X, menu_row_cy(3));
-        CHECK(app.reader_panel == 2, "菜单字体大小进入选择字号模式");
+        tap_u(&app, &pc, "menu_to_settings", DOTS_X, DOTS_Y);
+        tap_u(&app, &pc, "settings_cancel", MENU_FONT_ROW_X, menu_row_cy(3));
+        CHECK(app.reader_panel == 2 && app.settings_tab == 0, "菜单「字体设置」进入统一设置面板（字号标签）");
         pc.capture = 1;
-        tap_u(&app, &pc, "picker_cancel", 80, 96);
+        tap_u(&app, &pc, "settings_cancel", 80, 96);
         CHECK(app.reader_panel == 0 && app.font_pct == 100 && app.screen == SCREEN_READER,
-              "字号面板返回不改变字号");
+              "设置面板返回不改变字号");
 
-        /* 选 80%（较默认更小） */
+        /* 打开统一面板，在面板内连续选 80% / 60% / 150% / 100%，选完不用退出面板 */
         pc.capture = 1;
         tap_u(&app, &pc, "reader_menu_open", DOTS_X, DOTS_Y);
-        tap_u(&app, &pc, "reader_font_picker", MENU_FONT_ROW_X, menu_row_cy(3));
-        CHECK(app.reader_panel == 2, "再次进入字号选择");
+        tap_u(&app, &pc, "settings_size_tab", MENU_FONT_ROW_X, menu_row_cy(3));
+        CHECK(app.reader_panel == 2 && app.settings_tab == 0, "再次进入统一设置面板");
         tap_u(&app, &pc, "reader_font_80", 300, picker_row_cy(&app, preset_index(80)));
-        CHECK(app.reader_panel == 0 && app.screen == SCREEN_READER, "选字号后回到阅读页");
+        CHECK(app.reader_panel == 2 && app.settings_tab == 0, "选字号后留在统一设置面板");
+        CHECK(app.screen == SCREEN_READER, "字号面板覆盖在阅读页上");
         CHECK(app.font_pct == 80, "选择 80% 字号");
         int px80 = body_px(&app);
         CHECK(px80 > 0 && px80 < px100, "80% 正文字号小于 100%");
@@ -456,51 +507,43 @@ int main(int argc, char **argv) {
         CHECK(app.reader_page >= 0 && app.reader_page < app.nrpages, "选字号后页码有效");
         CHECK(settings_has(home, "reader_font=80"), "字号 80% 写入 settings.txt");
 
-        /* 菜单里显示当前字号，并选 60%（更小档位） */
-        tap_u(&app, &pc, "reader_menu_80", DOTS_X, DOTS_Y);
-        tap_u(&app, &pc, "reader_font_picker_80", MENU_FONT_ROW_X, menu_row_cy(3));
-        CHECK(app.reader_panel == 2 && app.font_pct == 80, "字号面板标记当前 80%");
         tap_u(&app, &pc, "reader_font_60", 300, picker_row_cy(&app, preset_index(60)));
-        CHECK(app.font_pct == 60, "允许设定更小字号 60%");
+        CHECK(app.font_pct == 60 && app.reader_panel == 2, "面板内继续选更小字号 60%");
         int px60 = body_px(&app);
         CHECK(px60 > 0 && px60 < px80, "60% 正文比 80% 更小");
         CHECK(app.nrpages <= nr100 && app.reader_page >= 0 && app.reader_page < app.nrpages,
               "60% 分页有效");
         CHECK(settings_has(home, "reader_font=60"), "字号 60% 写入 settings.txt");
 
-        /* 选 150% 上限 */
-        pc.capture = 0;
-        open_reader_menu(&app, &pc);
-        tap_u(&app, &pc, "to_picker", MENU_FONT_ROW_X, menu_row_cy(3));
-        pc.capture = 1;
         tap_u(&app, &pc, "reader_font_150", 300, picker_row_cy(&app, preset_index(150)));
-        CHECK(app.font_pct == 150, "选择上限 150%");
+        CHECK(app.font_pct == 150 && app.reader_panel == 2, "面板内选上限 150%");
         int px150 = body_px(&app);
         CHECK(px150 > px100, "150% 正文比 100% 更大");
         CHECK(app.nrpages >= nr100 && app.reader_page >= 0 && app.reader_page < app.nrpages,
               "150% 分页有效");
         CHECK(text_fits_footer(&app), "150% 正文不压页脚");
 
-        /* 选回 100% */
-        pc.capture = 0;
-        open_reader_menu(&app, &pc);
-        tap_u(&app, &pc, "to_picker", MENU_FONT_ROW_X, menu_row_cy(3));
-        pc.capture = 1;
         tap_u(&app, &pc, "reader_font_100", 300, picker_row_cy(&app, preset_index(100)));
-        CHECK(app.font_pct == 100 && app.nrpages == nr100, "选回 100% 页数还原");
+        CHECK(app.font_pct == 100 && app.nrpages == nr100 && app.reader_panel == 2,
+              "面板内选回 100% 页数还原");
         CHECK(app.reader_page >= 0 && app.reader_page < app.nrpages, "恢复 100% 页码有效");
         CHECK(settings_has(home, "reader_font=100"), "字号 100% 写入 settings.txt");
+        pc.capture = 0;
+        tap_u(&app, &pc, "settings_close_after_size", 80, 96);
+        CHECK(app.reader_panel == 0 && app.screen == SCREEN_READER, "关闭设置面板回到阅读页");
     }
 
-    /* 2b. 字体选择：⋯ → 字体 → 扫描内置 + 字体文件夹 → 翻页 → 切换字体并持久化 */
+    /* 2b. 字体标签：⋯ → 字体设置 → 字体 → 扫描内置 + 字体文件夹 → 翻页 → 切换字体并持久化 */
     {
         int pages_before_font = app.nrpages;
         pc.capture = 0;
         CHECK(open_reader_menu(&app, &pc) == 1, "打开菜单准备选字体");
-        tap_u(&app, &pc, "reader_fontface_menu", MENU_FONTFACE_ROW_X, menu_row_cy(4));
-        CHECK(app.reader_panel == 3, "菜单「字体」进入选择字体面板");
+        tap_u(&app, &pc, "settings_open_for_font", MENU_FONT_ROW_X, menu_row_cy(3));
+        CHECK(app.reader_panel == 2 && app.settings_tab == 0, "打开统一面板准备切到字体标签");
+        tap_u(&app, &pc, "settings_font_tab", settings_tab_x(2), settings_tab_y());
+        CHECK(app.reader_panel == 2 && app.settings_tab == 2, "面板内切到「字体」标签");
         CHECK(app.font_catalog.n >= 11, "字体列表含内置与字体文件夹字体");
-        CHECK(app.fontface_rows == 10, "预览屏选择字体每页 10 行");
+        CHECK(app.fontface_rows == 10, "预览屏字体标签每页 10 行");
         int builtin_idx = catalog_find(&app, "思源黑体");
         int ss_idx = catalog_find(&app, "SampleSong");
         CHECK(builtin_idx == 0, "内置思源黑体排在字体列表第一位");
@@ -531,7 +574,8 @@ int main(int argc, char **argv) {
         int row = ss_idx - app.fontface_page * app.fontface_rows;
         CHECK(row >= 0 && row < app.fontface_rows, "SampleSong 在本页行范围内");
         tap_u(&app, &pc, "reader_font_SampleSong", 300, fontface_row_cy(&app, row));
-        CHECK(app.reader_panel == 0 && app.screen == SCREEN_READER, "选字体后回到阅读页");
+        CHECK(app.reader_panel == 2 && app.settings_tab == 2 && app.screen == SCREEN_READER,
+              "选字体后留在统一设置面板的字体标签");
         CHECK(app.font_path && strstr(app.font_path, "SampleSong-Regular.otf") != NULL,
               "当前字体切换为 SampleSong-Regular");
         CHECK(app.font_name && strcmp(app.font_name, "SampleSong") == 0, "字体显示名去掉 -Regular 后缀");
@@ -544,22 +588,94 @@ int main(int argc, char **argv) {
               "字体路径写入 settings.txt（仅一行）");
         CHECK(app.font_pct == 100 && settings_has(home, "reader_font=100"), "换字体不影响字号设置");
         pc.capture = 1;
+        pc.label = "fontface_selected";
+        app_render(&app);
+        pc.capture = 0;
+        tap_u(&app, &pc, "close_settings_after_font", 80, 96);
+        CHECK(app.reader_panel == 0 && app.screen == SCREEN_READER, "关闭设置面板回到阅读页（新字体）");
+        pc.capture = 1;
         pc.label = "reader_font_SampleSong";
         app_render(&app);
         /* 再切回内置思源黑体：字体路径从 settings.txt 移除、页数还原 */
         pc.capture = 0;
         open_reader_menu(&app, &pc);
-        tap_u(&app, &pc, "reader_fontface_again", MENU_FONTFACE_ROW_X, menu_row_cy(4));
-        CHECK(app.reader_panel == 3 && app.fontface_page == 0, "再次打开选择字体从第 1 页开始（列表已缓存）");
+        tap_u(&app, &pc, "settings_open_for_builtin", MENU_FONT_ROW_X, menu_row_cy(3));
+        tap_u(&app, &pc, "settings_font_tab_again", settings_tab_x(2), settings_tab_y());
+        CHECK(app.reader_panel == 2 && app.settings_tab == 2 && app.fontface_page == 0,
+              "再次打开字体标签从第 1 页开始（列表已缓存）");
         pc.capture = 1;
         tap_u(&app, &pc, "reader_font_builtin", 300, fontface_row_cy(&app, builtin_idx));
-        CHECK(app.reader_panel == 0 && app.font_name && strcmp(app.font_name, "思源黑体") == 0,
-              "切回内置思源黑体");
+        CHECK(app.reader_panel == 2 && app.font_name && strcmp(app.font_name, "思源黑体") == 0,
+              "切回内置思源黑体（面板保持打开）");
         CHECK(app.font_path && strstr(app.font_path, "NotoSansSC-Regular.otf") != NULL,
               "当前字体文件回到内置 NotoSansSC-Regular.otf");
         CHECK(settings_line_count(home, "reader_font_path=") == 0, "切回内置字体后 settings.txt 不再记录字体路径");
         CHECK(app.nrpages == pages_before_font && app.reader_page == 0, "切回内置字体后页数还原");
         CHECK(app.font_pct == 100, "字体切换不改变字号");
+        pc.capture = 0;
+        tap_u(&app, &pc, "close_settings_after_builtin", 80, 96);
+        CHECK(app.reader_panel == 0, "关闭设置面板");
+    }
+
+    /* 2c. 粗细标签：细 / 常规 / 中粗 / 粗 / 特粗，五档即时生效、重排保位置并持久化 */
+    {
+        int nr_default = app.nrpages;
+        pc.capture = 0;
+        open_reader_menu(&app, &pc);
+        tap_u(&app, &pc, "settings_open_for_weight", MENU_FONT_ROW_X, menu_row_cy(3));
+        tap_u(&app, &pc, "settings_weight_tab", settings_tab_x(1), settings_tab_y());
+        CHECK(app.reader_panel == 2 && app.settings_tab == 1, "面板内切到「粗细」标签");
+        CHECK(app.font_weight == FONT_WEIGHT_DEFAULT && body_style(&app) == FONT_STYLE_REGULAR,
+              "默认粗细为常规，正文使用常规字形");
+        pc.capture = 1;
+        pc.label = "settings_weight_panel";
+        app_render(&app);
+
+        tap_u(&app, &pc, "weight_thin", 300, weight_row_cy(&app, 0));
+        CHECK(app.font_weight == 0 && app.settings_tab == 1, "选择「细」");
+        CHECK(body_style(&app) == FONT_STYLE_THIN, "正文切换为细体字形");
+        CHECK(app.nrpages >= 1 && app.reader_page >= 0 && app.reader_page < app.nrpages &&
+                  text_fits_footer(&app),
+              "细体重新分页且页码有效");
+        CHECK(settings_has(home, "reader_weight=0"), "粗细 0 写入 settings.txt");
+
+        tap_u(&app, &pc, "weight_medium", 300, weight_row_cy(&app, 2));
+        CHECK(app.font_weight == 2 && body_style(&app) == FONT_STYLE_MEDIUM, "选择「中粗」使用中粗字形");
+        CHECK(settings_has(home, "reader_weight=2"), "粗细 2 写入 settings.txt");
+        CHECK(settings_has(home, "reader_font=100"), "调粗细不影响字号设置");
+
+        tap_u(&app, &pc, "weight_bold", 300, weight_row_cy(&app, 3));
+        CHECK(app.font_weight == 3 && body_style(&app) == FONT_STYLE_BOLD, "选择「粗」使用粗体字形");
+        CHECK(app.nrpages >= 1 && app.reader_page >= 0 && app.reader_page < app.nrpages,
+              "粗体分页有效");
+        CHECK(settings_has(home, "reader_weight=3"), "粗细 3 写入 settings.txt");
+
+        tap_u(&app, &pc, "weight_heavy", 300, weight_row_cy(&app, 4));
+        CHECK(app.font_weight == 4 && body_style(&app) == FONT_STYLE_HEAVY, "选择「特粗」使用特粗字形");
+        CHECK(settings_has(home, "reader_weight=4"), "粗细 4 写入 settings.txt");
+        CHECK(app.nrpages >= 1 && app.reader_page >= 0 && app.reader_page < app.nrpages &&
+                  text_fits_footer(&app),
+              "特粗分页有效且不压页脚");
+
+        /* 关闭面板看特粗正文实际排版，再进面板选回常规 */
+        pc.capture = 1;
+        pc.label = "reader_weight_heavy";
+        app_key(&app, APP_KEY_BACK);
+        CHECK(app.reader_panel == 0 && app.screen == SCREEN_READER, "特粗状态下关闭面板看正文");
+        CHECK(app.font_weight == 4, "关闭面板不改变已选粗细");
+        pc.capture = 0;
+        open_reader_menu(&app, &pc);
+        tap_u(&app, &pc, "settings_open_for_normal", MENU_FONT_ROW_X, menu_row_cy(3));
+        tap_u(&app, &pc, "settings_weight_tab_again", settings_tab_x(1), settings_tab_y());
+        CHECK(app.reader_panel == 2 && app.settings_tab == 1 && app.font_weight == 4,
+              "再次进入粗细标签保留当前特粗标记");
+        tap_u(&app, &pc, "weight_normal", 300, weight_row_cy(&app, 1));
+        CHECK(app.font_weight == 1 && body_style(&app) == FONT_STYLE_REGULAR, "选回「常规」");
+        CHECK(app.nrpages == nr_default, "恢复常规后页数与默认一致");
+        CHECK(settings_has(home, "reader_weight=1"), "粗细 1 写入 settings.txt");
+        pc.capture = 0;
+        tap_u(&app, &pc, "settings_close_after_weight", 80, 96);
+        CHECK(app.reader_panel == 0 && app.screen == SCREEN_READER, "关闭设置面板回到阅读页");
     }
 
     /* 3. 菜单「上一篇/下一篇」切换文章；正文点按、滑动翻页 */
@@ -870,6 +986,21 @@ int main(int argc, char **argv) {
         write_file(p, "reader_font=110\n", strlen("reader_font=110\n"));
         app_init(&app2, CANVAS_W, CANVAS_H, font, home, fake_fetch, &fake, noop);
         CHECK(app2.font_pct == 110, "settings.txt 110% 保持");
+        CHECK(app2.font_weight == FONT_WEIGHT_DEFAULT, "未设置粗细时默认常规");
+        app_free(&app2);
+        /* 字体粗细持久化：合法值读取，越界钳制 */
+        write_file(p, "reader_font=110\nreader_weight=3\n",
+                   strlen("reader_font=110\nreader_weight=3\n"));
+        app_init(&app2, CANVAS_W, CANVAS_H, font, home, fake_fetch, &fake, noop);
+        CHECK(app2.font_weight == 3, "启动读取 settings.txt 中的字体粗细（粗）");
+        app_free(&app2);
+        write_file(p, "reader_weight=99\n", strlen("reader_weight=99\n"));
+        app_init(&app2, CANVAS_W, CANVAS_H, font, home, fake_fetch, &fake, noop);
+        CHECK(app2.font_weight == 4, "粗细越界上限钳制到 4 特粗");
+        app_free(&app2);
+        write_file(p, "reader_weight=-5\n", strlen("reader_weight=-5\n"));
+        app_init(&app2, CANVAS_W, CANVAS_H, font, home, fake_fetch, &fake, noop);
+        CHECK(app2.font_weight == 0, "粗细越界下限钳制到 0 细");
         app_free(&app2);
     }
 

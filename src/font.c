@@ -25,7 +25,7 @@
 #define MAX_GLYPHS 24000
 
 typedef struct GlyphNode {
-    int cp, px, bold;
+    int cp, px, style;
     int w, h, xoff, yoff, advance;
     unsigned char *alpha;
     struct GlyphNode *next;
@@ -109,23 +109,75 @@ static void clear_cache(Font *f) {
     f->count = 0;
 }
 
-static GlyphNode *get_glyph(Font *f, int cp, int px, int bold) {
-    if (bold && !f->loaded[1]) bold = 0;
+static const char *const WEIGHT_NAMES[FONT_WEIGHT_N] = {"细", "常规", "中粗", "粗", "特粗"};
+static const int WEIGHT_STYLES[FONT_WEIGHT_N] = {FONT_STYLE_THIN, FONT_STYLE_REGULAR, FONT_STYLE_MEDIUM,
+                                                 FONT_STYLE_BOLD, FONT_STYLE_HEAVY};
+
+int font_weight_style(int weight) {
+    if (weight < 0) weight = 0;
+    if (weight >= FONT_WEIGHT_N) weight = FONT_WEIGHT_N - 1;
+    return WEIGHT_STYLES[weight];
+}
+
+const char *font_weight_name(int weight) {
+    if (weight < 0) weight = 0;
+    if (weight >= FONT_WEIGHT_N) weight = FONT_WEIGHT_N - 1;
+    return WEIGHT_NAMES[weight];
+}
+
+/* 字形风格是否走同族 Bold 字形文件 */
+static int style_uses_bold_face(const Font *f, int style) {
+    if (style == FONT_STYLE_BOLD || style == FONT_STYLE_HEAVY) return f->loaded[1] ? 1 : 0;
+    return 0;
+}
+
+/* 模拟描边宽度（屏幕像素）：0 = 不使用描边 */
+static int style_stroke(const Font *f, int style, int px) {
+    int has_bold = f->loaded[1];
+    switch (style) {
+        case FONT_STYLE_MEDIUM:
+            return px >= 18 ? 1 : 0;
+        case FONT_STYLE_BOLD:
+            if (has_bold) return 0;
+            return px >= 32 ? 2 : (px >= 18 ? 1 : 0);
+        case FONT_STYLE_HEAVY:
+            if (has_bold) return px >= 44 ? 2 : (px >= 18 ? 1 : 0);
+            return px >= 44 ? 3 : (px >= 18 ? 2 : 0);
+        default:
+            return 0;
+    }
+}
+
+/* 细体：把覆盖度 alpha 的低值削掉并把剩余部分重新拉满，视觉上笔画变细 */
+static void thin_alpha(unsigned char *alpha, int n) {
+    const int t = 40;
+    for (int i = 0; i < n; i++) {
+        int a = alpha[i];
+        if (a <= t)
+            alpha[i] = 0;
+        else
+            alpha[i] = (unsigned char)((a - t) * 255 / (255 - t));
+    }
+}
+
+static GlyphNode *get_glyph(Font *f, int cp, int px, int style) {
+    if (style < FONT_STYLE_REGULAR || style > FONT_STYLE_HEAVY) style = FONT_STYLE_REGULAR;
+    int face = style_uses_bold_face(f, style);
     if (px < 1) px = 1;
-    unsigned h = ((unsigned)cp * 2654435761u + (unsigned)px * 40503u + (unsigned)bold * 97u) %
+    unsigned h = ((unsigned)cp * 2654435761u + (unsigned)px * 40503u + (unsigned)style * 97u) %
                  (unsigned)BUCKETS;
     for (GlyphNode *n = f->buckets[h]; n; n = n->next) {
-        if (n->cp == cp && n->px == px && n->bold == bold) return n;
+        if (n->cp == cp && n->px == px && n->style == style) return n;
     }
     if (f->count >= MAX_GLYPHS) clear_cache(f);
     GlyphNode *n = xcalloc(1, sizeof(GlyphNode));
     n->cp = cp;
     n->px = px;
-    n->bold = bold;
-    const stbtt_fontinfo *info = &f->info[bold];
+    n->style = style;
+    const stbtt_fontinfo *info = &f->info[face];
     /* 当前字体缺该字形时回退到内置字体（例如拉丁/日文字体缺 ‹ › “” 等符号） */
     if (stbtt_FindGlyphIndex(info, cp) == 0 && g_fallback && font_ready(g_fallback)) {
-        int fb = (bold && g_fallback->loaded[1]) ? 1 : 0;
+        int fb = (face && g_fallback->loaded[1]) ? 1 : 0;
         if (stbtt_FindGlyphIndex(&g_fallback->info[fb], cp) != 0) info = &g_fallback->info[fb];
     }
     float scale = stbtt_ScaleForMappingEmToPixels(info, (float)px);
@@ -135,6 +187,7 @@ static GlyphNode *get_glyph(Font *f, int cp, int px, int bold) {
     int w = 0, hgt = 0, xoff = 0, yoff = 0;
     unsigned char *bmp = stbtt_GetCodepointBitmap(info, scale, scale, cp, &w, &hgt, &xoff, &yoff);
     if (bmp && w > 0 && hgt > 0) {
+        if (style == FONT_STYLE_THIN) thin_alpha(bmp, w * hgt);
         n->alpha = bmp;
         n->w = w;
         n->h = hgt;
@@ -149,12 +202,12 @@ static GlyphNode *get_glyph(Font *f, int cp, int px, int bold) {
     return n;
 }
 
-int font_codepoint_width(Font *f, int cp, int px, int bold) {
+int font_codepoint_width(Font *f, int cp, int px, int style) {
     if (!font_ready(f)) return px / 2;
-    return get_glyph(f, cp, px, bold)->advance;
+    return get_glyph(f, cp, px, style)->advance;
 }
 
-int font_measure(Font *f, const char *text, int nbytes, int px, int bold) {
+int font_measure(Font *f, const char *text, int nbytes, int px, int style) {
     if (!font_ready(f) || !text) return 0;
     int w = 0;
     int i = 0;
@@ -164,14 +217,15 @@ int font_measure(Font *f, const char *text, int nbytes, int px, int bold) {
         if (used <= 0) break;
         i += used;
         if (cp == '\n' || cp == '\r') continue;
-        w += get_glyph(f, cp, px, bold)->advance;
+        w += get_glyph(f, cp, px, style)->advance;
     }
     return w;
 }
 
 int font_draw(Canvas *c, Font *f, int x, int baseline_y, const char *text, int nbytes,
-              int px, int bold, int gray) {
+              int px, int style, int gray) {
     if (!font_ready(f) || !text) return x;
+    int stroke = style_stroke(f, style, px);
     int pen = x;
     int i = 0;
     while (i < nbytes) {
@@ -180,9 +234,18 @@ int font_draw(Canvas *c, Font *f, int x, int baseline_y, const char *text, int n
         if (used <= 0) break;
         i += used;
         if (cp == '\n' || cp == '\r') continue;
-        GlyphNode *g = get_glyph(f, cp, px, bold);
+        GlyphNode *g = get_glyph(f, cp, px, style);
         if (g->alpha && g->w > 0 && g->h > 0) {
-            canvas_blit_alpha(c, pen + g->xoff, baseline_y + g->yoff, g->w, g->h, g->alpha, gray);
+            int gx = pen + g->xoff, gy = baseline_y + g->yoff;
+            canvas_blit_alpha(c, gx, gy, g->w, g->h, g->alpha, gray);
+            /* 模拟加粗：在右/下方向叠加同一字形，形成 1–2 像素的笔画增厚 */
+            for (int dy = 0; dy <= stroke; dy++) {
+                for (int dx = 0; dx <= stroke; dx++) {
+                    if (!dx && !dy) continue;
+                    if (dx + dy > stroke + 1) continue;
+                    canvas_blit_alpha(c, gx + dx, gy + dy, g->w, g->h, g->alpha, gray);
+                }
+            }
         }
         pen += g->advance;
     }

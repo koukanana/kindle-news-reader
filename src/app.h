@@ -38,10 +38,11 @@ enum {
     ACT_READER_NEXT_ARTICLE, /* 菜单「下一篇」：切换文章（非翻页） */
     ACT_SAVE,
     ACT_READER_MENU,      /* 右上角 ⋯：开关阅读页操作菜单 */
-    ACT_READER_PANEL_CLOSE, /* 关闭菜单 / 字号选择面板 */
-    ACT_FONT_OPEN,        /* 菜单「字体大小」→ 字号选择模式 */
+    ACT_READER_PANEL_CLOSE, /* 关闭菜单 / 字体设置面板 */
+    ACT_SETTINGS_OPEN,    /* 菜单「字体设置」→ 统一设置面板（字号 / 粗细 / 字体） */
+    ACT_SETTINGS_TAB,     /* arg: 切换标签 0 字号，1 粗细，2 字体 */
     ACT_FONT_PICK,        /* arg: 选中的字号百分比 */
-    ACT_FONT_FACE_OPEN,   /* 菜单「字体」→ 选择字体（系统字体库 / 字体文件夹） */
+    ACT_FONT_WEIGHT_PICK, /* arg: 选中的粗细档位 0 细 … 4 特粗 */
     ACT_FONT_FACE_PICK,   /* arg: 字体在 font_catalog 中的下标 */
     ACT_FONT_FACE_PREV,   /* 字体列表上一页 */
     ACT_FONT_FACE_NEXT,   /* 字体列表下一页 */
@@ -132,15 +133,17 @@ typedef struct App {
     int nrpages, rpages_cap;
     int reader_saved;
     int font_pct;   /* 阅读字号百分比（预设 60–150，默认 100），存 settings.txt */
+    int font_weight; /* 阅读字体粗细：0 细 / 1 常规 / 2 中粗 / 3 粗 / 4 特粗，存 settings.txt */
     char *font_path;      /* 当前字体文件（常规体） */
     char *font_dir;       /* 内置字体目录（启动时传入的默认字体所在目录） */
     char *font_name;      /* 当前字体显示名 */
     Font *font_owned;     /* App 自己加载的字体（切字体/读取 settings），app_free 时释放 */
     FontCatalog font_catalog; /* 字体列表（首次打开「选择字体」时扫描并缓存） */
     int font_catalog_loaded;
-    int fontface_page;    /* 选择字体面板当前页 */
-    int fontface_rows;    /* 选择字体面板每页行数（渲染时计算） */
-    int reader_panel;     /* 阅读页浮层：0 无，1 操作菜单，2 字号选择，3 选择字体 */
+    int fontface_page;    /* 字体设置面板「字体」标签当前页 */
+    int fontface_rows;    /* 字体设置面板「字体」标签每页行数（渲染时计算） */
+    int settings_tab;     /* 字体设置面板当前标签：0 字号，1 粗细，2 字体 */
+    int reader_panel;     /* 阅读页浮层：0 无，1 操作菜单，2 字体设置面板（字号/粗细/字体） */
     int panel_hit_start;  /* 浮层命中区在 hits 中的起始下标 */
 } App;
 

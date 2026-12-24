@@ -503,6 +503,32 @@ static void test_font_catalog(void) {
         CHECK(font_regular_path(f) && strcmp(font_regular_path(f), c.v[is].path) == 0,
               "font_regular_path reports loaded file");
         CHECK(font_measure(f, "新闻", (int)strlen("新闻"), 24, 0) > 0, "selected font renders CJK glyphs");
+        /* 字体粗细档位映射与渲染差异：细 < 常规 < 特粗（墨迹像素数） */
+        CHECK(font_weight_style(0) == FONT_STYLE_THIN && font_weight_style(1) == FONT_STYLE_REGULAR &&
+                  font_weight_style(2) == FONT_STYLE_MEDIUM && font_weight_style(3) == FONT_STYLE_BOLD &&
+                  font_weight_style(4) == FONT_STYLE_HEAVY,
+              "weight levels map to glyph styles");
+        CHECK(strcmp(font_weight_name(0), "细") == 0 && strcmp(font_weight_name(1), "常规") == 0 &&
+                  strcmp(font_weight_name(2), "中粗") == 0 && strcmp(font_weight_name(3), "粗") == 0 &&
+                  strcmp(font_weight_name(4), "特粗") == 0,
+              "weight level names");
+        CHECK(font_weight_style(99) == FONT_STYLE_HEAVY && font_weight_style(-3) == FONT_STYLE_THIN,
+              "weight style clamps out-of-range");
+        {
+            Canvas cv;
+            canvas_init(&cv, 180, 64);
+            int ink[3] = {0, 0, 0};
+            const int styles[3] = {FONT_STYLE_THIN, FONT_STYLE_REGULAR, FONT_STYLE_HEAVY};
+            for (int k = 0; k < 3; k++) {
+                canvas_clear(&cv, 255);
+                font_draw(&cv, f, 4, 44, "新闻", (int)strlen("新闻"), 32, styles[k], 0);
+                for (int i = 0; i < cv.w * cv.h; i++)
+                    if (cv.px[i] < 128) ink[k]++;
+            }
+            CHECK(ink[0] > 0 && ink[1] > ink[0], "thin style draws fewer ink pixels than regular");
+            CHECK(ink[2] > ink[1], "heavy style draws more ink pixels than regular");
+            canvas_free(&cv);
+        }
         font_free(f);
         free(bs);
     }

@@ -46,10 +46,29 @@ char *font_bold_sibling(const char *regular_path);
 /* 字体显示名（malloc）；bundled 非 0 时返回「思源黑体」 */
 char *font_display_name(const char *path, int bundled);
 
-/* 在 baseline_y 处绘制一段 UTF-8 文本（单行，不含换行），返回绘制后的 x */
+/* 字形风格 / 字重码（font_draw / font_measure 的 style 参数，旧调用传 0 或 1 语义不变）：
+ *   0 常规（Regular）
+ *   1 粗体（同族 Bold 变体；字体没有 Bold 时用描边模拟）
+ *   2 细体（Regular 笔画收细）
+ *   3 中粗（Regular + 轻描边）
+ *   4 特粗（Bold 变体 + 加粗描边；无 Bold 时更强的模拟描边）
+ * 阅读页「字体粗细」5 档对应：细→2、常规→0、中粗→3、粗→1、特粗→4。 */
+#define FONT_STYLE_REGULAR 0
+#define FONT_STYLE_BOLD 1
+#define FONT_STYLE_THIN 2
+#define FONT_STYLE_MEDIUM 3
+#define FONT_STYLE_HEAVY 4
+#define FONT_WEIGHT_N 5
+#define FONT_WEIGHT_DEFAULT 1 /* 常规 */
+/* 阅读粗细档位（0 细、1 常规、2 中粗、3 粗、4 特粗）→ 字形风格码 */
+int font_weight_style(int weight);
+const char *font_weight_name(int weight);
+
+/* 在 baseline_y 处绘制一段 UTF-8 文本（单行，不含换行），返回绘制后的 x。
+ * style 见上方 FONT_STYLE_*（0/1 兼容原来的 bold 参数）。 */
 int font_draw(Canvas *c, Font *f, int x, int baseline_y, const char *text, int nbytes,
-              int px, int bold, int gray);
-int font_measure(Font *f, const char *text, int nbytes, int px, int bold);
-int font_codepoint_width(Font *f, int cp, int px, int bold);
+              int px, int style, int gray);
+int font_measure(Font *f, const char *text, int nbytes, int px, int style);
+int font_codepoint_width(Font *f, int cp, int px, int style);
 
 #endif
