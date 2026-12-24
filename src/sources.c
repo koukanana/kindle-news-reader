@@ -47,6 +47,14 @@ static unsigned long cache_buster(void) {
     return (unsigned long)time(NULL) * 1000UL + (seq % 1000UL);
 }
 
+/* 给请求补上 no-cache 头（已带则不动）；列表与正文请求都使用，避免中间缓存返回旧内容 */
+static void append_no_cache(HttpRequest *req) {
+    for (int i = 0; i < req->nheaders; i++)
+        if (strncmp(req->headers[i], "Cache-Control:", 14) == 0) return;
+    for (int i = 0; HEADERS_NO_CACHE[i] && req->nheaders < 8; i++)
+        req->headers[req->nheaders++] = HEADERS_NO_CACHE[i];
+}
+
 /* 腾讯新闻板块：26 个。前 20 个走 getHotModuleList，历史/育儿/理财/电视剧/北京/上海 走 getPCList。
  * 注：腾讯接口对不存在的 channel_id 会静默回退成要闻，增删前先用 tools/live_check 验证内容不重复。 */
 static const Feed QQ_FEEDS[] = {
@@ -280,12 +288,7 @@ void sources_build_request(const Feed *feed, const Cursor *cur, HttpRequest *req
         for (int i = 0; HEADERS_DESKTOP[i]; i++) req->headers[req->nheaders++] = HEADERS_DESKTOP[i];
     }
     /* 所有列表请求都声明 no-cache（QQ 板块头里已带，其余在此补上） */
-    int has_cc = 0;
-    for (int i = 0; i < req->nheaders; i++)
-        if (strncmp(req->headers[i], "Cache-Control:", 14) == 0) has_cc = 1;
-    if (!has_cc)
-        for (int i = 0; HEADERS_NO_CACHE[i] && req->nheaders < 8; i++)
-            req->headers[req->nheaders++] = HEADERS_NO_CACHE[i];
+    append_no_cache(req);
 }
 
 void sources_build_qq_article_request(const Item *item, HttpRequest *req) {
@@ -293,6 +296,7 @@ void sources_build_qq_article_request(const Item *item, HttpRequest *req) {
     snprintf(req->method, sizeof(req->method), "GET");
     sources_qq_article_url(item->id, req->url, sizeof(req->url));
     for (int i = 0; HEADERS_MOBILE[i]; i++) req->headers[req->nheaders++] = HEADERS_MOBILE[i];
+    append_no_cache(req);
 }
 
 void sources_build_tt_article_request(const Item *item, HttpRequest *req) {
@@ -301,6 +305,7 @@ void sources_build_tt_article_request(const Item *item, HttpRequest *req) {
     const char *gid = (item->group_id && *item->group_id) ? item->group_id : item->id;
     sources_toutiao_article_url(gid, req->url, sizeof(req->url));
     for (int i = 0; HEADERS_MOBILE[i]; i++) req->headers[req->nheaders++] = HEADERS_MOBILE[i];
+    append_no_cache(req);
 }
 
 void sources_build_topic_requests(const Item *item, HttpRequest *header_req, HttpRequest *feed_req) {
@@ -310,12 +315,14 @@ void sources_build_topic_requests(const Item *item, HttpRequest *header_req, Htt
                               sizeof(header_req->url));
     for (int i = 0; HEADERS_DESKTOP[i]; i++)
         header_req->headers[header_req->nheaders++] = HEADERS_DESKTOP[i];
+    append_no_cache(header_req);
     memset(feed_req, 0, sizeof(*feed_req));
     snprintf(feed_req->method, sizeof(feed_req->method), "GET");
     sources_toutiao_feed_url(item->cluster ? item->cluster : item->id, feed_req->url,
                              sizeof(feed_req->url));
     for (int i = 0; HEADERS_DESKTOP[i]; i++)
         feed_req->headers[feed_req->nheaders++] = HEADERS_DESKTOP[i];
+    append_no_cache(feed_req);
 }
 
 /* ------------------------------------------------------------------ */

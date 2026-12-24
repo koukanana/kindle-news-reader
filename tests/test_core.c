@@ -524,6 +524,50 @@ static void test_font_catalog(void) {
     rmdir(dir);
 }
 
+static void test_request_no_cache(void) {
+    /* 所有列表请求：都带唯一 _t 与 no-cache，且头部数量不超过透传上限 8 */
+    int n = 0;
+    const Feed *feeds = sources_qq_feeds(&n);
+    for (int i = 0; i < n; i++) {
+        HttpRequest req;
+        sources_build_request(&feeds[i], NULL, &req);
+        CHECK(req.nheaders <= 8 && has_hdr(&req, "Cache-Control: no-cache") &&
+                  has_hdr(&req, "Pragma: no-cache") && strstr(req.url, "_t=") != NULL,
+              "qq list request cache-busting + no-cache within header limit");
+    }
+    feeds = sources_tt_feeds(&n);
+    for (int i = 0; i < n; i++) {
+        HttpRequest req;
+        sources_build_request(&feeds[i], NULL, &req);
+        CHECK(req.nheaders <= 8 && has_hdr(&req, "Cache-Control: no-cache") &&
+                  has_hdr(&req, "Pragma: no-cache") && strstr(req.url, "_t=") != NULL,
+              "tt list request cache-busting + no-cache within header limit");
+    }
+    /* 正文与话题请求同样声明 no-cache（在线阅读不要旧缓存内容） */
+    Item qq;
+    memset(&qq, 0, sizeof(qq));
+    qq.id = (char *)"20261225A0001";
+    HttpRequest req;
+    sources_build_qq_article_request(&qq, &req);
+    CHECK(req.nheaders <= 8 && has_hdr(&req, "Cache-Control: no-cache") &&
+              has_hdr(&req, "Pragma: no-cache"),
+          "qq article request no-cache");
+    Item tt;
+    memset(&tt, 0, sizeof(tt));
+    tt.id = (char *)"7400000000000000001";
+    tt.group_id = (char *)"7400000000000000001";
+    sources_build_tt_article_request(&tt, &req);
+    CHECK(req.nheaders <= 8 && has_hdr(&req, "Cache-Control: no-cache") &&
+              has_hdr(&req, "Pragma: no-cache"),
+          "tt article request no-cache");
+    tt.cluster = (char *)"7400000000000000002";
+    HttpRequest hreq, freq;
+    sources_build_topic_requests(&tt, &hreq, &freq);
+    CHECK(hreq.nheaders <= 8 && has_hdr(&hreq, "Cache-Control: no-cache") &&
+              freq.nheaders <= 8 && has_hdr(&freq, "Cache-Control: no-cache"),
+          "tt topic requests no-cache");
+}
+
 int main(void) {
     setenv("TZ", "Asia/Shanghai", 1);
     tzset();
@@ -533,6 +577,7 @@ int main(void) {
     test_toutiao();
     test_feeds_table();
     test_font_catalog();
+    test_request_no_cache();
     printf("\n%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -646,8 +646,9 @@ int main(int argc, char **argv) {
                   strcmp(fake.last_qqrank_url, prev_qqrank_url) != 0 &&
                   fake.no_cache_seen,
               "热榜请求带唯一 _t 防缓存参数与 Cache-Control: no-cache");
-        CHECK(app.list_updated[0] != '\0' && strlen(app.list_updated) == 5 && app.list_updated[2] == ':',
-              "目录页记录本次请求时间 HH:MM");
+        CHECK(app.list_updated[0] != '\0' && strlen(app.list_updated) == 8 &&
+                  app.list_updated[2] == ':' && app.list_updated[5] == ':',
+              "目录页记录本次请求时间 HH:MM:SS（同一分钟内重进也能看出刷新）");
         CHECK(app.list_page == 0 && app.items.n == 50, "重新进入从第 1 页重新加载 50 条");
         CHECK(app.items.n > 0 && app.items.v[0].title && strstr(app.items.v[0].title, "刷新验证") != NULL,
               "目录显示本次请求到的最新标题");

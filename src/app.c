@@ -145,6 +145,7 @@ static int fetch_next(App *a, const Feed *feed, Cursor cursor, const ItemList *s
         HttpRequest req;
         FetchResp resp;
         sources_build_request(feed, cur.valid ? &cur : NULL, &req);
+        fprintf(stderr, "newsreader: 请求列表 %s %s\n", req.method, req.url);
         if (http_get(a, &req, &resp, err) != 0) {
             if (out->n > 0) {
                 if (out_has_more) *out_has_more = 1;
@@ -750,7 +751,7 @@ static void open_feed(App *a, const Feed *feed, int from) {
     {
         time_t now = time(NULL);
         struct tm *tmv = localtime(&now);
-        if (tmv) strftime(a->list_updated, sizeof(a->list_updated), "%H:%M", tmv);
+        if (tmv) strftime(a->list_updated, sizeof(a->list_updated), "%H:%M:%S", tmv);
         else a->list_updated[0] = '\0';
         fprintf(stderr, "newsreader: %s 重新请求成功：%d 条，更新于 %s，首条：%s\n",
                 a->list_title ? a->list_title : "列表", a->items.n, a->list_updated,
@@ -1448,7 +1449,7 @@ static void draw_list(App *a) {
         snprintf(cnt, sizeof(cnt), "%s 更新 · %d 条", a->list_updated, a->items.n);
     else
         snprintf(cnt, sizeof(cnt), "%d 条", a->items.n);
-    ui_text_right(ui, 556, 42, cnt, -1, 18, 0, G_MUTED);
+    ui_text_right(ui, 556, 42, cnt, 196, a->list_updated[0] && !a->list_offline ? 15 : 18, 0, G_MUTED);
 
     int start = a->list_page * rows;
     int y = top + 2;
