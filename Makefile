@@ -1,7 +1,7 @@
 # 新闻 · 原生 Kindle 应用
 #
 # 宿主机（macOS / Linux）：
-#   make test          解析/存储单元测试 + 界面预览冒烟测试（输出 PNG 到 preview/）
+#   make test          解析/存储单元测试 + 启动/停止脚本测试 + 界面预览冒烟测试（输出 PNG 到 preview/）
 #   make preview       仅生成预览截图
 #   make test-san      ASan/UBSan 版本测试
 #   make live-check    联网冒烟：用原生 HTTPS 客户端走真实接口（QQ 热榜/头条热榜/频道/正文/话题）
@@ -48,7 +48,7 @@ MBEDTLS_ARM_OBJ := $(patsubst vendor/mbedtls/library/%.c,build/mbedtls-arm/%.o,$
 
 DIST := dist/newsreader-kindle
 
-.PHONY: all test test-san preview live-check syntax-check kindle kindle-hf kindle-gcc probe package clean
+.PHONY: all test test-san test-scripts preview live-check syntax-check kindle kindle-hf kindle-gcc probe package clean
 
 all: test
 
@@ -64,7 +64,12 @@ build/preview: tests/preview.c $(PORTABLE_SRC) $(HEADERS) | build
 test: build/test_core build/preview
 	@mkdir -p preview
 	./build/test_core
+	sh tests/test_scripts.sh
 	./build/preview tests/fixtures fonts/noto preview
+
+# 启动/停止脚本行为测试（旧实例、过期 pid、PID 复用误杀防护；纯 sh，可在宿主机运行）
+test-scripts:
+	sh tests/test_scripts.sh
 
 test-san:
 	$(MAKE) test HOST_SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"

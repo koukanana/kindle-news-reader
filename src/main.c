@@ -4,21 +4,27 @@
  * 直接读 /dev/input/event* 触摸与按键，不依赖 Android/KUAL 框架运行时。
  */
 #define _POSIX_C_SOURCE 200809L
-#define _DEFAULT_SOURCE 1 /* CLOCK_BOOTTIME */
+#define _DEFAULT_SOURCE 1   /* CLOCK_BOOTTIME（Linux/musl） */
+#define _DARWIN_C_SOURCE 1  /* macOS 宿主机 syntax-check 时暴露 flock 常量 */
 
 #include "app.h"
 #include "fb.h"
 #include "input.h"
 #include "util.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t g_stop = 0;
+static long long g_t_start = 0;
+static int g_lock_fd = -1;
 
 static void on_signal(int sig) {
     (void)sig;
@@ -55,6 +61,52 @@ static long long boot_ms(void) {
     return (long long)ts.tv_sec * 1000 + (long long)(ts.tv_nsec / 1000000);
 }
 
+/* 单实例锁：避免两次点按/并发启动出现两个进程同时读触摸、画同一块屏，
+ * 也避免旧进程还在退出收尾时新进程抢屏。锁文件优先放 /tmp（tmpfs 支持 flock，
+ * 重启自动清理），失败再退回数据目录；文件系统不支持 flock 时放行不阻塞启动。
+ * 返回 0 = 可以启动，1 = 已有实例在运行。 */
+static int instance_lock(const char *home) {
+    int fd = open("/tmp/newsreader.lock", O_RDWR | O_CREAT, 0644);
+    if (fd < 0 && home && *home) {
+        char p[1024];
+        snprintf(p, sizeof(p), "%s/lock", home);
+        fd = open(p, O_RDWR | O_CREAT, 0644);
+    }
+    if (fd < 0) return 0;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int e = errno;
+        close(fd);
+        return (e == EWOULDBLOCK || e == EAGAIN) ? 1 : 0;
+    }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    g_lock_fd = fd; /* 保持打开直到进程退出，锁由内核自动释放 */
+    return 0;
+}
+
+/* 登记当前 pid：正常退出时自己清理，下次启动不会再见到过期 pid 去误判旧实例 */
+static void pid_write(const char *home) {
+    char p[1024];
+    snprintf(p, sizeof(p), "%s/pid", home);
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "%ld\n", (long)getpid());
+    fclose(f);
+}
+
+/* 仅当 pid 文件记录的仍是本进程时才删除，避免误删后来者的登记 */
+static void pid_clear(const char *home) {
+    char p[1024], buf[64];
+    snprintf(p, sizeof(p), "%s/pid", home);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    char *r = fgets(buf, sizeof(buf), f);
+    fclose(f);
+    if (!r) return;
+    char *end = NULL;
+    long v = strtol(buf, &end, 10);
+    if (end != buf && v == (long)getpid()) unlink(p);
+}
+
 /* 呈现钩子：写帧缓冲并刷新；可选把每帧画布存 PNG（NEWSREADER_SHOT_DIR，最多 shot_max 帧）供排障 */
 static void cb_present(void *ctx, Canvas *c, int full) {
     PresentCtx *p = (PresentCtx *)ctx;
@@ -62,6 +114,10 @@ static void cb_present(void *ctx, Canvas *c, int full) {
     fb_present(p->fb, c, full);
     long long t1 = mono_ms();
     p->frames++;
+    if (p->frames == 1 && g_t_start > 0) {
+        fprintf(stderr, "newsreader: 首帧完成，启动耗时 %lld ms（含首次整屏刷新）\n",
+                mono_ms() - g_t_start);
+    }
     if (p->shot_dir && *p->shot_dir && p->frames <= p->shot_max) {
         char path[768];
         snprintf(path, sizeof(path), "%s/f%02d.png", p->shot_dir, p->frames);
@@ -115,57 +171,74 @@ static char *pick_home(void) {
 
 int main(int argc, char **argv) {
     (void)argc;
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
-    signal(SIGHUP, on_signal);
+    g_t_start = mono_ms();
+
+    /* 信号处理不设 SA_RESTART：poll 会被立刻打断，收到 SIGTERM 时快速退出，升级重启不用干等超时 */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    char *fonts_dir = pick_fonts_dir(argv[0]);
+    char *home = pick_home();
+    if (home && *home) mkdir_p(home);
+    if (instance_lock(home)) {
+        fprintf(stderr, "newsreader: 已有实例在运行，忽略本次启动（pid=%ld）\n", (long)getpid());
+        free(home);
+        return 0;
+    }
+    if (home && *home) pid_write(home);
+
+    int rc = 1;
+    char *fonts_dir = NULL;
+    Font *font = NULL;
+    FBDev *fb = NULL;
+    Input *input = NULL;
+    App app;
+    memset(&app, 0, sizeof(app));
+    int app_inited = 0;
+
+    fonts_dir = pick_fonts_dir(argv[0]);
     if (!fonts_dir || !has_fonts(fonts_dir)) {
         fprintf(stderr,
                 "newsreader: 找不到字体（需要 NotoSansSC-Regular.otf 与 NotoSansSC-Bold.otf）。"
                 "请把 fonts/noto 放到 /mnt/us/newsreader/fonts/noto，或设置 NEWSREADER_FONTS\n");
-        free(fonts_dir);
-        return 1;
+        goto done;
     }
     char reg[1024], bold[1024];
     snprintf(reg, sizeof(reg), "%s/NotoSansSC-Regular.otf", fonts_dir);
     snprintf(bold, sizeof(bold), "%s/NotoSansSC-Bold.otf", fonts_dir);
-    Font *font = font_load(reg, bold);
+    font = font_load(reg, bold);
     if (!font_ready(font)) {
         fprintf(stderr, "newsreader: 字体加载失败：%s\n", reg);
-        font_free(font);
-        free(fonts_dir);
-        return 1;
+        goto done;
     }
 
     const char *fbdev = getenv("NEWSREADER_FB_DEV");
     if (!fbdev || !*fbdev) fbdev = "/dev/fb0";
     char *err = NULL;
-    FBDev *fb = fb_open(fbdev, &err);
+    fb = fb_open(fbdev, &err);
     if (!fb) {
         fprintf(stderr, "newsreader: 帧缓冲打开失败：%s\n", err ? err : fbdev);
         free(err);
-        font_free(font);
-        free(fonts_dir);
-        return 1;
+        goto done;
     }
     int w = 0, h = 0;
     fb_size(fb, &w, &h);
 
-    Input *input = input_open(w, h, &err);
+    input = input_open(w, h, &err);
     if (!input) {
         fprintf(stderr, "newsreader: 输入设备打开失败：%s\n", err ? err : "未知错误");
         free(err);
-        fb_close(fb);
-        font_free(font);
-        free(fonts_dir);
-        return 1;
+        goto done;
     }
 
-    char *home = pick_home();
-    mkdir_p(home);
-    fprintf(stderr, "newsreader: 启动 %dx%d home=%s fonts=%s\n", w, h, home, fonts_dir);
+    fprintf(stderr, "newsreader: 启动 %dx%d pid=%ld home=%s fonts=%s\n", w, h, (long)getpid(),
+            home ? home : "(null)", fonts_dir);
 
     PresentCtx pctx;
     memset(&pctx, 0, sizeof(pctx));
@@ -178,8 +251,8 @@ int main(int argc, char **argv) {
     DisplayHooks hooks;
     hooks.present = cb_present;
     hooks.ctx = &pctx;
-    App app;
     app_init(&app, w, h, font, home, net_fetch, NULL, hooks);
+    app_inited = 1;
     app_start(&app);
 
     /* 主循环：最多 500ms 醒来一次，比较 BOOTTIME 与 MONOTONIC 差值判断是否经历待机唤醒。
@@ -188,8 +261,8 @@ int main(int argc, char **argv) {
     long long prev_mono = mono_ms();
     if (prev_boot < 0) fprintf(stderr, "newsreader: CLOCK_BOOTTIME 不可用，待机唤醒检测关闭\n");
     while (!app.quit && !g_stop) {
-        int rc = input_poll(input, 500, &app, cb_tap, cb_swipe, cb_key);
-        if (rc < 0) {
+        int prc = input_poll(input, 500, &app, cb_tap, cb_swipe, cb_key);
+        if (prc < 0) {
             fprintf(stderr, "newsreader: 读取输入失败，退出\n");
             break;
         }
@@ -207,13 +280,19 @@ int main(int argc, char **argv) {
         prev_boot = nb;
         prev_mono = nm;
     }
-    fprintf(stderr, "newsreader: 退出\n");
+    fprintf(stderr, "newsreader: 退出 pid=%ld\n", (long)getpid());
+    rc = 0;
 
-    app_free(&app);
-    free(home);
+done:
+    if (app_inited) app_free(&app);
+    if (input) input_close(input);
+    if (fb) fb_close(fb);
+    if (font) font_free(font);
     free(fonts_dir);
-    input_close(input);
-    fb_close(fb);
-    font_free(font);
-    return 0;
+    if (home) {
+        pid_clear(home);
+        free(home);
+    }
+    if (g_lock_fd >= 0) close(g_lock_fd);
+    return rc;
 }
