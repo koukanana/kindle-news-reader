@@ -46,6 +46,7 @@ alive() { kill -0 "$1" 2>/dev/null && echo yes || echo no; }
 cat > "$BIN" <<'EOF'
 #!/bin/sh
 echo "FAKE-STARTED pid=$$"
+echo "FAKE-TZ=${TZ:-unset}"
 if [ "${1:-}" = "stay" ]; then
   sleep 300 &
   child=$!
@@ -74,6 +75,7 @@ check "无关进程（PID 复用）不被误杀" "$(alive "$OTHER")" "yes"
 NEWPID=$(cat "$PIDF" 2>/dev/null || echo none)
 check "无关 pid 不再留在 pid 文件" "$([ "$NEWPID" != "$OTHER" ] && echo yes || echo no)" "yes"
 check "无关 pid 时仍正常启动" "$(started)" "1"
+check "启动脚本导出 POSIX 时区给程序（TZ=UTC±N）" "$(grep -c "FAKE-TZ=UTC[-+][0-9]" "$LOG" 2>/dev/null || true)" "1"
 kill "$OTHER" 2>/dev/null
 
 # 2. pid 文件指向仍在运行的本程序：先结束旧实例再启动

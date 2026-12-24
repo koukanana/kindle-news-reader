@@ -28,6 +28,7 @@ enum {
     ACT_LIST_PREV,
     ACT_LIST_NEXT,
     ACT_LIST_LOADMORE,
+    ACT_LIST_REFRESH,      /* 点目录右上角更新时间：立即重新请求当前列表 */
     ACT_BACK,
     ACT_REFRESH,
     ACT_READER_TAP,
@@ -121,7 +122,7 @@ typedef struct App {
     int list_page;
     int list_rows;  /* 每页行数，渲染时计算 */
     int list_pages; /* 总页数，渲染时计算 */
-    char list_updated[16]; /* 本次列表请求成功的本地时间 HH:MM:SS，显示在目录页右上角 */
+    char list_updated[16]; /* 本次列表请求成功的本机时间 HH:MM:SS，显示在目录页右上角 */
 
     int reader_index;
     Doc rdoc;

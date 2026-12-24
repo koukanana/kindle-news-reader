@@ -239,6 +239,17 @@ int main(int argc, char **argv) {
 
     fprintf(stderr, "newsreader: 启动 %dx%d pid=%ld home=%s fonts=%s\n", w, h, (long)getpid(),
             home ? home : "(null)", fonts_dir);
+    {
+        time_t now = time(NULL);
+        struct tm lt, gt;
+        memset(&lt, 0, sizeof(lt));
+        memset(&gt, 0, sizeof(gt));
+        localtime_r(&now, &lt);
+        gmtime_r(&now, &gt);
+        const char *tz = getenv("TZ");
+        fprintf(stderr, "newsreader: 时区 TZ=%s 本机 %02d:%02d UTC %02d:%02d\n",
+                tz && *tz ? tz : "(未设置)", lt.tm_hour, lt.tm_min, gt.tm_hour, gt.tm_min);
+    }
 
     PresentCtx pctx;
     memset(&pctx, 0, sizeof(pctx));

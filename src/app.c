@@ -135,6 +135,26 @@ static int http_get(App *a, const HttpRequest *req, FetchResp *resp, char **err)
 }
 
 /* 拉取下一页并去重；TT 频道页可能整页都是已见/不可读条目，最多自动再翻 MAX_AUTO_PAGES 次 */
+/* 目录页「更新时间」：用本机时间（启动脚本已导出 POSIX TZ 给静态 musl）。
+   若 localtime 仍退回 UTC（时区取不到），按北京时间 UTC+8 显示，避免和用户手机差 8 小时。 */
+static void format_local_now(char *buf, size_t cap) {
+    time_t now = time(NULL);
+    struct tm lt;
+    if (!localtime_r(&now, &lt)) {
+        buf[0] = '\0';
+        return;
+    }
+    struct tm gt;
+    if (gmtime_r(&now, &gt) && lt.tm_hour == gt.tm_hour && lt.tm_min == gt.tm_min) {
+        time_t bj = now + 8 * 3600;
+        if (!gmtime_r(&bj, &lt)) {
+            buf[0] = '\0';
+            return;
+        }
+    }
+    strftime(buf, cap, "%H:%M:%S", &lt);
+}
+
 static int fetch_next(App *a, const Feed *feed, Cursor cursor, const ItemList *seen, ItemList *out,
                       Cursor *out_cursor, int *out_has_more, char **err) {
     if (err) *err = NULL;
@@ -749,10 +769,7 @@ static void open_feed(App *a, const Feed *feed, int from) {
     a->has_more = has_more;
     a->list_page = 0;
     {
-        time_t now = time(NULL);
-        struct tm *tmv = localtime(&now);
-        if (tmv) strftime(a->list_updated, sizeof(a->list_updated), "%H:%M:%S", tmv);
-        else a->list_updated[0] = '\0';
+        format_local_now(a->list_updated, sizeof(a->list_updated));
         fprintf(stderr, "newsreader: %s 重新请求成功：%d 条，更新于 %s，首条：%s\n",
                 a->list_title ? a->list_title : "列表", a->items.n, a->list_updated,
                 a->items.n > 0 && a->items.v[0].title ? a->items.v[0].title : "");
@@ -1002,6 +1019,9 @@ static void app_dispatch(App *a, int action, int arg) {
         }
         case ACT_LIST_LOADMORE:
             load_more(a);
+            return;
+        case ACT_LIST_REFRESH:
+            if (!a->list_offline && a->feed) open_feed(a, a->feed, a->list_from);
             return;
         case ACT_BACK:
             go_back(a);
@@ -1449,7 +1469,9 @@ static void draw_list(App *a) {
         snprintf(cnt, sizeof(cnt), "%s 更新 · %d 条", a->list_updated, a->items.n);
     else
         snprintf(cnt, sizeof(cnt), "%d 条", a->items.n);
-    ui_text_right(ui, 556, 42, cnt, 196, a->list_updated[0] && !a->list_offline ? 15 : 18, 0, G_MUTED);
+    ui_text_right(ui, 556, 42, cnt, 204, a->list_updated[0] && !a->list_offline ? 14 : 18, 0,
+                  G_MUTED);
+    if (!a->list_offline && a->feed) add_hit(a, 348, 0, 220, 62, ACT_LIST_REFRESH, 0);
 
     int start = a->list_page * rows;
     int y = top + 2;

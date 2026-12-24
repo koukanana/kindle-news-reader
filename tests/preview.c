@@ -648,10 +648,19 @@ int main(int argc, char **argv) {
               "热榜请求带唯一 _t 防缓存参数与 Cache-Control: no-cache");
         CHECK(app.list_updated[0] != '\0' && strlen(app.list_updated) == 8 &&
                   app.list_updated[2] == ':' && app.list_updated[5] == ':',
-              "目录页记录本次请求时间 HH:MM:SS（同一分钟内重进也能看出刷新）");
+              "目录页记录本次请求时间 HH:MM:SS（本机时区，非 UTC）");
         CHECK(app.list_page == 0 && app.items.n == 50, "重新进入从第 1 页重新加载 50 条");
         CHECK(app.items.n > 0 && app.items.v[0].title && strstr(app.items.v[0].title, "刷新验证") != NULL,
               "目录显示本次请求到的最新标题");
+        /* 点目录右上角「更新时间」直接重新请求当前列表 */
+        {
+            int before_r2 = fake.n_qqrank;
+            tap_u(&app, &pc, "refresh_list_topbar", 470, 31);
+            CHECK(app.screen == SCREEN_LIST && fake.n_qqrank == before_r2 + 1,
+                  "点目录右上角更新时间立即重新请求当前列表");
+            CHECK(app.list_updated[0] != '\0' && strlen(app.list_updated) == 8,
+                  "刷新后更新时间保留完整 HH:MM:SS");
+        }
         fake.qq_rank_fresh = 0;
         tap_u(&app, &pc, "home_after_refresh", 80, 30);
         CHECK(app.screen == SCREEN_HOME, "刷新测试后返回书架");

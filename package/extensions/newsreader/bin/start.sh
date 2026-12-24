@@ -9,7 +9,19 @@ DATA=$ROOT/data
 BIN=$ROOT/bin/newsreader-native
 LOG=$DATA/run.log
 mkdir -p "$DATA"
-echo "---- $(date) start.sh 入口 pid=$$ ----" >> "$LOG"
+echo "---- $(date) start.sh 入口 pid=$$ tz=$(date +%z 2>/dev/null) ----" >> "$LOG"
+# 静态 musl 的 localtime 只认 POSIX TZ 字符串；用 date 的系统时区偏移导出（如 +0800 → UTC-8），
+# 让目录页「更新时间」显示设备本地时间而不是 UTC
+Z=$(date +%z 2>/dev/null)
+case "$Z" in
+  [+-][0-9][0-9][0-9][0-9])
+    case "$Z" in +*) TZS=- ;; *) TZS=+ ;; esac
+    TZH=${Z#?}; TZH=${TZH%??}; TZH=${TZH#0}
+    TZM=${Z#????}
+    if [ "$TZM" = "00" ]; then TZ="UTC$TZS$TZH"; else TZ="UTC$TZS$TZH:$TZM"; fi
+    export TZ
+    ;;
+esac
 # 进程校验：NEWSREADER_PROC 默认 /proc（测试可指向临时目录）；确认该 pid 的 cmdline 确为本程序，
 # 避免系统复用 PID 时把别的进程（甚至刚启动的脚本自己）当旧实例误杀
 PROCDIR=${NEWSREADER_PROC:-/proc}
