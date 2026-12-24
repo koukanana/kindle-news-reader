@@ -551,26 +551,30 @@ int main(int argc, char **argv) {
         CHECK(app.font_pct == 100, "字体切换不改变字号");
     }
 
-    /* 3. 菜单翻页（上一篇/下一篇）与正文点按、滑动翻页 */
-    if (app.nrpages > 1) {
+    /* 3. 菜单「上一篇/下一篇」切换文章；正文点按、滑动翻页 */
+    {
         pc.capture = 0;
         open_reader_menu(&app, &pc);
-        tap_u(&app, &pc, "menu_next_page", MENU_FONT_ROW_X, menu_row_cy(1));
-        CHECK(app.screen == SCREEN_READER && app.reader_index == 0 && app.reader_page == 1,
-              "非末页菜单下一篇翻到下一页");
+        tap_u(&app, &pc, "menu_next_article", MENU_FONT_ROW_X, menu_row_cy(1));
+        CHECK(app.screen == SCREEN_READER && app.reader_index == 1 && app.reader_page == 0,
+              "非末页菜单下一篇直接切到下一篇文章（不翻页）");
+        CHECK(app.reader_panel == 0, "切换文章后菜单关闭");
         open_reader_menu(&app, &pc);
-        tap_u(&app, &pc, "menu_prev_page", MENU_FONT_ROW_X, menu_row_cy(0));
-        CHECK(app.reader_index == 0 && app.reader_page == 0, "菜单上一篇回翻到第 1 页");
-
+        tap_u(&app, &pc, "menu_prev_article", MENU_FONT_ROW_X, menu_row_cy(0));
+        CHECK(app.screen == SCREEN_READER && app.reader_index == 0 && app.reader_page == 0,
+              "菜单上一篇切回上一篇文章");
+        CHECK(app.reader_panel == 0, "上一篇后菜单关闭");
+    }
+    if (app.nrpages > 1) {
         pc.capture = 1;
         tap_u(&app, &pc, "reader_qq_2", 300, 420);
         CHECK(app.reader_index == 0 && app.reader_page == 1, "点按正文翻到第 2 页");
         pc.label = "reader_prev_swipe";
         app_swipe(&app, 160, 500, 640, 500);
-        CHECK(app.reader_page == 0, "右滑回上一页");
+        CHECK(app.reader_index == 0 && app.reader_page == 0, "右滑回上一页");
         pc.label = "reader_next_swipe";
         app_swipe(&app, 640, 500, 160, 500);
-        CHECK(app.reader_page == 1, "左滑翻下一页");
+        CHECK(app.reader_index == 0 && app.reader_page == 1, "左滑翻下一页");
     }
     /* 翻到本文末页，菜单「下一篇」切到下一篇文章 */
     {

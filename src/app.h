@@ -33,6 +33,8 @@ enum {
     ACT_READER_TAP,
     ACT_READER_PREV,
     ACT_READER_NEXT,
+    ACT_READER_PREV_ARTICLE, /* 菜单「上一篇」：切换文章（非翻页） */
+    ACT_READER_NEXT_ARTICLE, /* 菜单「下一篇」：切换文章（非翻页） */
     ACT_SAVE,
     ACT_READER_MENU,      /* 右上角 ⋯：开关阅读页操作菜单 */
     ACT_READER_PANEL_CLOSE, /* 关闭菜单 / 字号选择面板 */

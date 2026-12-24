@@ -1022,6 +1022,13 @@ static void app_dispatch(App *a, int action, int arg) {
                 article_nav(a, -1);
             }
             return;
+        case ACT_READER_PREV_ARTICLE:
+        case ACT_READER_NEXT_ARTICLE:
+            /* 菜单里的「上一篇 / 下一篇」：直接切换文章，而不是翻页 */
+            a->reader_panel = 0;
+            a->need_full = 0;
+            article_nav(a, action == ACT_READER_NEXT_ARTICLE ? 1 : -1);
+            return;
         case ACT_SAVE:
             a->reader_panel = 0;
             save_current(a);
@@ -1447,7 +1454,7 @@ static void draw_list(App *a) {
 /* 渲染：阅读页                                                          */
 /* ------------------------------------------------------------------ */
 
-/* 右上角 ⋯ 按钮：打开阅读页操作菜单（上一篇/下一篇/保存离线/字体大小） */
+/* 右上角 ⋯ 按钮：打开阅读页操作菜单（上一篇/下一篇切换文章/保存离线/字体大小/字体） */
 static void draw_dots_button(App *a) {
     Ui *ui = &a->ui;
     Canvas *c = &a->canvas;
@@ -1509,8 +1516,8 @@ static void draw_reader_menu(App *a) {
     canvas_frame(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)w), ui_u(ui, (float)h),
                  G_INK);
     static const char *labels[5] = {"上一篇", "下一篇", "保存离线", "字体大小", "字体"};
-    static const int actions[5] = {ACT_READER_PREV, ACT_READER_NEXT, ACT_SAVE, ACT_FONT_OPEN,
-                                   ACT_FONT_FACE_OPEN};
+    static const int actions[5] = {ACT_READER_PREV_ARTICLE, ACT_READER_NEXT_ARTICLE, ACT_SAVE,
+                                   ACT_FONT_OPEN, ACT_FONT_FACE_OPEN};
     for (int i = 0; i < 5; i++) {
         int ry = y + pad + i * row_h;
         if (i > 0)
