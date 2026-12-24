@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h> /* localtime / strftime：目录页显示本次请求时间 */
 
 #define PAGE_M 44 /* 左右页边距（设计单位，基准宽 600） */
 #define CONTENT_W (600 - 2 * PAGE_M)
@@ -463,6 +464,7 @@ static void reset_list_cache(App *a) {
     a->has_more = 0;
     a->list_page = 0;
     a->list_pages = 0;
+    a->list_updated[0] = '\0';
 }
 
 static void reset_reader(App *a) {
@@ -721,6 +723,8 @@ static void open_feed(App *a, const Feed *feed, int from) {
     if (fetch_next(a, feed, c, NULL, &out, &next, &has_more, &err) != 0) {
         itemlist_free(&out);
         modal_close(a);
+        fprintf(stderr, "newsreader: %s 请求失败：%s\n", feed->title ? feed->title : "列表",
+                err && *err ? err : "未知错误");
         modal_message(a, "加载失败：%s", err && *err ? err : "请检查网络后重试");
         free(err);
         app_render(a);
@@ -743,6 +747,15 @@ static void open_feed(App *a, const Feed *feed, int from) {
     a->cursor = next;
     a->has_more = has_more;
     a->list_page = 0;
+    {
+        time_t now = time(NULL);
+        struct tm *tmv = localtime(&now);
+        if (tmv) strftime(a->list_updated, sizeof(a->list_updated), "%H:%M", tmv);
+        else a->list_updated[0] = '\0';
+        fprintf(stderr, "newsreader: %s 重新请求成功：%d 条，更新于 %s，首条：%s\n",
+                a->list_title ? a->list_title : "列表", a->items.n, a->list_updated,
+                a->items.n > 0 && a->items.v[0].title ? a->items.v[0].title : "");
+    }
     a->screen = SCREEN_LIST;
     modal_close(a);
     app_render(a);
@@ -1430,8 +1443,11 @@ static void draw_list(App *a) {
     if (a->list_page < 0) a->list_page = 0;
 
     draw_topbar(a, "‹ 书架", a->list_title ? a->list_title : "");
-    char cnt[32];
-    snprintf(cnt, sizeof(cnt), "%d 条", a->items.n);
+    char cnt[64];
+    if (!a->list_offline && a->list_updated[0])
+        snprintf(cnt, sizeof(cnt), "%s 更新 · %d 条", a->list_updated, a->items.n);
+    else
+        snprintf(cnt, sizeof(cnt), "%d 条", a->items.n);
     ui_text_right(ui, 556, 42, cnt, -1, 18, 0, G_MUTED);
 
     int start = a->list_page * rows;

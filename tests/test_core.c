@@ -28,6 +28,12 @@ static int passed = 0, failed = 0;
         }                                                                      \
     } while (0)
 
+static int has_hdr(const HttpRequest *req, const char *want) {
+    for (int i = 0; i < req->nheaders; i++)
+        if (req->headers[i] && strcmp(req->headers[i], want) == 0) return 1;
+    return 0;
+}
+
 static char *read_fixture(const char *name) {
     char path[512];
     snprintf(path, sizeof(path), "tests/fixtures/%s", name);
@@ -148,8 +154,10 @@ static void test_qq(void) {
     HttpRequest req;
     sources_build_request(tech, NULL, &req);
     CHECK(strcmp(req.method, "POST") == 0, "qq channel uses POST");
-    CHECK(strcmp(req.url, "https://i.news.qq.com/web_feed/getHotModuleList") == 0,
-          "qq channel url");
+    CHECK(strncmp(req.url, "https://i.news.qq.com/web_feed/getHotModuleList?_t=", 51) == 0,
+          "qq channel url with cache buster");
+    CHECK(has_hdr(&req, "Cache-Control: no-cache") && has_hdr(&req, "Pragma: no-cache"),
+          "qq channel no-cache headers");
     CHECK(strstr(req.body, "\"flush_num\":1") != NULL, "qq channel body flush_num 1");
     CHECK(strstr(req.body, "\"channel_id\":\"news_news_tech\"") != NULL, "qq channel body channel_id");
     Cursor p2 = {1, 2, 0};
@@ -360,8 +368,10 @@ static void test_feeds_table(void) {
     memset(&cur, 0, sizeof(cur));
     sources_build_request(hist, &cur, &req);
     CHECK(strcmp(req.method, "POST") == 0 &&
-              strcmp(req.url, "https://i.news.qq.com/web_feed/getPCList") == 0,
-          "qq pc request url");
+              strncmp(req.url, "https://i.news.qq.com/web_feed/getPCList?_t=", 44) == 0 &&
+              has_hdr(&req, "Cache-Control: no-cache"),
+          "qq pc request url with cache buster");
+    CHECK(strstr(req.url, "_t=") != NULL, "qq pc cache buster present");
     CHECK(strstr(req.body, "\"channel_id\":\"news_news_history\"") != NULL, "qq pc body channel");
     CHECK(strstr(req.body, "\"forward\":\"2\"") != NULL, "qq pc first page forward=2");
     CHECK(strstr(req.body, "\"is_local_chlid\":\"0\"") != NULL, "qq pc body is_local_chlid");
@@ -375,7 +385,7 @@ static void test_feeds_table(void) {
     const Feed *top = sources_find("qq_top");
     CHECK(top && top->mode == FEED_QQ_CHANNEL, "qq_top keeps hot module mode");
     sources_build_request(top, &cur, &req);
-    CHECK(strcmp(req.url, "https://i.news.qq.com/web_feed/getHotModuleList") == 0 &&
+    CHECK(strncmp(req.url, "https://i.news.qq.com/web_feed/getHotModuleList?_t=", 51) == 0 &&
               strstr(req.body, "\"forward\":\"2\"") != NULL &&
               strstr(req.body, "\"is_local_chlid\"") == NULL,
           "qq hot module request unchanged");
@@ -384,7 +394,26 @@ static void test_feeds_table(void) {
     CHECK(home && home->mode == FEED_TT_CHANNEL && strcmp(home->channel, "news_home") == 0,
           "tt_home category");
     sources_build_request(home, &cur, &req);
-    CHECK(strstr(req.url, "category=news_home") != NULL, "tt_home request category");
+    CHECK(strstr(req.url, "category=news_home") != NULL && strstr(req.url, "&_t=") != NULL,
+          "tt_home request category with cache buster");
+    CHECK(has_hdr(&req, "Cache-Control: no-cache"), "tt_home no-cache header");
+    /* 腾讯热榜/头条热榜也带唯一 _t 与 no-cache，且每次调用 _t 不同 */
+    const Feed *qqrank = sources_find("qq_board");
+    const Feed *ttrank = sources_find("tt_board");
+    CHECK(qqrank && ttrank, "rank feeds defined");
+    HttpRequest r1, r2;
+    memset(&r1, 0, sizeof(r1));
+    memset(&r2, 0, sizeof(r2));
+    sources_build_request(qqrank, NULL, &r1);
+    sources_build_request(qqrank, NULL, &r2);
+    CHECK(strstr(r1.url, "hot_ranking_list?page_size=50&_t=") != NULL &&
+              has_hdr(&r1, "Cache-Control: no-cache"),
+          "qq rank url cache buster + no-cache");
+    CHECK(strcmp(r1.url, r2.url) != 0, "qq rank cache buster differs each request");
+    sources_build_request(ttrank, NULL, &r1);
+    CHECK(strstr(r1.url, "hot-board/?origin=toutiao_pc&_t=") != NULL &&
+              has_hdr(&r1, "Pragma: no-cache"),
+          "tt rank url cache buster + no-cache");
 
     /* getPCList 只有前两页有效：第 1 页 has_more=1，第 2 页 has_more 清零，避免「加载更多」卡住 */
     {

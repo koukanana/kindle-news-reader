@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define QQ_CHANNEL_URL "https://i.news.qq.com/web_feed/getHotModuleList"
 #define QQ_PC_URL "https://i.news.qq.com/web_feed/getPCList"
@@ -29,8 +30,22 @@ static const char *const HEADERS_QQ_JSON[] = {
     "Accept: application/json,text/plain,*/*",
     "Referer: https://news.qq.com/",
     "Content-Type: application/json",
+    "Cache-Control: no-cache",
+    "Pragma: no-cache",
     NULL,
 };
+static const char *const HEADERS_NO_CACHE[] = {
+    "Cache-Control: no-cache",
+    "Pragma: no-cache",
+    NULL,
+};
+
+/* 列表接口每次请求都带唯一的 _t=<秒><序号> 参数，绕开任何中间缓存/CDN 缓存，确保拿到最新内容 */
+static unsigned long cache_buster(void) {
+    static unsigned long seq = 0;
+    seq++;
+    return (unsigned long)time(NULL) * 1000UL + (seq % 1000UL);
+}
 
 /* 腾讯新闻板块：26 个。前 20 个走 getHotModuleList，历史/育儿/理财/电视剧/北京/上海 走 getPCList。
  * 注：腾讯接口对不存在的 channel_id 会静默回退成要闻，增删前先用 tools/live_check 验证内容不重复。 */
@@ -232,7 +247,8 @@ void sources_build_request(const Feed *feed, const Cursor *cur, HttpRequest *req
         int page = (cur && cur->valid && cur->page > 0) ? cur->page : 1;
         int pc = feed->mode == FEED_QQ_PC;
         snprintf(req->method, sizeof(req->method), "POST");
-        snprintf(req->url, sizeof(req->url), "%s", pc ? QQ_PC_URL : QQ_CHANNEL_URL);
+        snprintf(req->url, sizeof(req->url), "%s?_t=%lu", pc ? QQ_PC_URL : QQ_CHANNEL_URL,
+                 cache_buster());
         Buf b;
         buf_init(&b);
         /* getHotModuleList 每页都带 forward=2；getPCList 只有首页带 2，翻页要带 1 才会返回新内容 */
@@ -249,17 +265,27 @@ void sources_build_request(const Feed *feed, const Cursor *cur, HttpRequest *req
         for (int i = 0; HEADERS_QQ_JSON[i]; i++) req->headers[req->nheaders++] = HEADERS_QQ_JSON[i];
     } else if (feed->mode == FEED_QQ_HOT) {
         snprintf(req->method, sizeof(req->method), "GET");
-        snprintf(req->url, sizeof(req->url), "%s", QQ_RANK_URL);
+        snprintf(req->url, sizeof(req->url), "%s&_t=%lu", QQ_RANK_URL, cache_buster());
         for (int i = 0; HEADERS_MOBILE[i]; i++) req->headers[req->nheaders++] = HEADERS_MOBILE[i];
     } else if (feed->mode == FEED_TT_CHANNEL) {
         snprintf(req->method, sizeof(req->method), "GET");
         toutiao_channel_url(feed->channel, cur, req->url, sizeof(req->url));
+        size_t ul = strlen(req->url);
+        if (ul + 32 < sizeof(req->url))
+            snprintf(req->url + ul, sizeof(req->url) - ul, "&_t=%lu", cache_buster());
         for (int i = 0; HEADERS_MOBILE[i]; i++) req->headers[req->nheaders++] = HEADERS_MOBILE[i];
     } else if (feed->mode == FEED_TT_HOT) {
         snprintf(req->method, sizeof(req->method), "GET");
-        snprintf(req->url, sizeof(req->url), "%s", TT_HOT_URL);
+        snprintf(req->url, sizeof(req->url), "%s&_t=%lu", TT_HOT_URL, cache_buster());
         for (int i = 0; HEADERS_DESKTOP[i]; i++) req->headers[req->nheaders++] = HEADERS_DESKTOP[i];
     }
+    /* 所有列表请求都声明 no-cache（QQ 板块头里已带，其余在此补上） */
+    int has_cc = 0;
+    for (int i = 0; i < req->nheaders; i++)
+        if (strncmp(req->headers[i], "Cache-Control:", 14) == 0) has_cc = 1;
+    if (!has_cc)
+        for (int i = 0; HEADERS_NO_CACHE[i] && req->nheaders < 8; i++)
+            req->headers[req->nheaders++] = HEADERS_NO_CACHE[i];
 }
 
 void sources_build_qq_article_request(const Item *item, HttpRequest *req) {

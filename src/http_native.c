@@ -628,7 +628,7 @@ int net_fetch_native(void *ctx, const HttpRequest *req, FetchResp *resp) {
         snprintf(r.method, sizeof(r.method), "%s", method);
         snprintf(r.url, sizeof(r.url), "%s", cur_url);
         snprintf(r.body, sizeof(r.body), "%s", req_body);
-        for (int i = 0; i < req->nheaders && i < 4; i++) r.headers[r.nheaders++] = req->headers[i];
+        for (int i = 0; i < req->nheaders && i < 8; i++) r.headers[r.nheaders++] = req->headers[i];
 
         int status = 0;
         char *rb = NULL;

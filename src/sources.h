@@ -55,7 +55,7 @@ typedef struct {
     char method[8];
     char url[1024];
     char body[768];
-    const char *headers[4];
+    const char *headers[8];
     int nheaders;
 } HttpRequest;
 

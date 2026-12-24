@@ -25,6 +25,9 @@ typedef struct {
     int n_tthot;    /* 头条热榜请求次数 */
     int n_ttch;     /* 头条频道请求次数 */
     int qq_rank_fresh; /* 非 0 时腾讯热榜夹具返回“刷新后”的新标题，用于验证重新请求 */
+    char last_qqrank_url[512]; /* 最近一次腾讯热榜请求 URL（含 _t 防缓存参数） */
+    char last_qqch_url[512];   /* 最近一次腾讯板块请求 URL */
+    int no_cache_seen;         /* 请求头里是否出现过 Cache-Control: no-cache */
 } FakeCtx;
 
 typedef struct {
@@ -80,12 +83,17 @@ static int fake_fetch(void *vctx, const HttpRequest *req, FetchResp *resp) {
         return -1;
     }
     const char *name = NULL;
+    for (int hi = 0; hi < req->nheaders; hi++)
+        if (req->headers[hi] && strcmp(req->headers[hi], "Cache-Control: no-cache") == 0)
+            ctx->no_cache_seen = 1;
     if (strstr(req->url, "r.inews.qq.com/gw/event/hot_ranking_list")) {
         ctx->n_qqrank++;
+        snprintf(ctx->last_qqrank_url, sizeof(ctx->last_qqrank_url), "%s", req->url);
         name = "qq_rank.json";
     } else if (strstr(req->url, "i.news.qq.com/web_feed/getHotModuleList") ||
                strstr(req->url, "i.news.qq.com/web_feed/getPCList")) {
         ctx->n_qqch++;
+        snprintf(ctx->last_qqch_url, sizeof(ctx->last_qqch_url), "%s", req->url);
         int page = 1;
         const char *fp = strstr(req->body, "\"flush_num\":");
         if (fp) page = atoi(fp + 12);
@@ -623,6 +631,8 @@ int main(int argc, char **argv) {
     {
         int before_rank = fake.n_qqrank;
         int before_req = fake.requests;
+        char prev_qqrank_url[512];
+        snprintf(prev_qqrank_url, sizeof(prev_qqrank_url), "%s", fake.last_qqrank_url);
         fake.qq_rank_fresh = 1;
         pc.capture = 1;
         tap_u(&app, &pc, "refresh_list_qq_hot", 300, 198);
@@ -631,6 +641,13 @@ int main(int argc, char **argv) {
               "重新点进腾讯热榜进入目录");
         CHECK(fake.n_qqrank == before_rank + 1 && fake.requests > before_req,
               "重新进入热榜重新发起请求");
+        CHECK(strstr(fake.last_qqrank_url, "hot_ranking_list") != NULL &&
+                  strstr(fake.last_qqrank_url, "_t=") != NULL &&
+                  strcmp(fake.last_qqrank_url, prev_qqrank_url) != 0 &&
+                  fake.no_cache_seen,
+              "热榜请求带唯一 _t 防缓存参数与 Cache-Control: no-cache");
+        CHECK(app.list_updated[0] != '\0' && strlen(app.list_updated) == 5 && app.list_updated[2] == ':',
+              "目录页记录本次请求时间 HH:MM");
         CHECK(app.list_page == 0 && app.items.n == 50, "重新进入从第 1 页重新加载 50 条");
         CHECK(app.items.n > 0 && app.items.v[0].title && strstr(app.items.v[0].title, "刷新验证") != NULL,
               "目录显示本次请求到的最新标题");
@@ -763,6 +780,7 @@ int main(int argc, char **argv) {
     /* 9b. 板块频道重新进入也重新请求（不复用上次列表） */
     {
         int ch0 = fake.n_qqch;
+        char prev_ch_url[512];
         pc.capture = 0;
         tap_u(&app, &pc, "channels_qq_refresh", 300, 302);
         tap_u(&app, &pc, "chan_qq_top_first", 157, 190);
@@ -770,6 +788,7 @@ int main(int argc, char **argv) {
                   strcmp(app.list_title, "腾讯新闻 · 要闻") == 0,
               "进入腾讯要闻板块");
         CHECK(fake.n_qqch == ch0 + 1, "首次进入板块频道发起请求");
+        snprintf(prev_ch_url, sizeof(prev_ch_url), "%s", fake.last_qqch_url);
         tap_u(&app, &pc, "home_after_chan1", 80, 30);
         pc.capture = 1;
         tap_u(&app, &pc, "channels_qq_refresh2", 300, 302);
@@ -778,6 +797,10 @@ int main(int argc, char **argv) {
                   strcmp(app.list_title, "腾讯新闻 · 要闻") == 0,
               "重新进入腾讯要闻板块");
         CHECK(fake.n_qqch == ch0 + 2, "重新点进板块频道重新发起请求");
+        CHECK(strstr(fake.last_qqch_url, "_t=") != NULL &&
+                  strcmp(fake.last_qqch_url, prev_ch_url) != 0 && fake.no_cache_seen,
+              "板块请求带唯一 _t 防缓存参数与 no-cache 头");
+        CHECK(app.list_updated[0] != '\0', "板块目录也记录请求时间");
         CHECK(app.list_page == 0, "重新进入频道从第 1 页开始");
         tap_u(&app, &pc, "home_after_chan2", 80, 30);
         CHECK(app.screen == SCREEN_HOME, "板块刷新测试后回到书架");

@@ -1,6 +1,6 @@
 # 新闻 · Kindle 原生新闻阅读器
 
-> kindle-news-reader v1.1.1 —— 越狱 Kindle 上的纯 C 新闻客户端。不跑 KOReader、不跑 Android、不用 WebView，直接运行在 Kindle 的 Linux 用户态：自己写帧缓冲、自己排字分页、自己读触摸和按键，内置 HTTPS 与离线存储。
+> kindle-news-reader v1.1.2 —— 越狱 Kindle 上的纯 C 新闻客户端。不跑 KOReader、不跑 Android、不用 WebView，直接运行在 Kindle 的 Linux 用户态：自己写帧缓冲、自己排字分页、自己读触摸和按键，内置 HTTPS 与离线存储。
 
 把腾讯新闻、今日头条的**热榜、板块（共 51 个）与正文**搬进 Kindle 墨水屏，交互节奏参照微信读书 Kindle 版：**书架 → 板块 → 目录 → 阅读页**，点按、左右滑、物理翻页键都能用。
 
@@ -35,7 +35,8 @@ v1.1 新增：**字体选择**（内置思源黑体 + Kindle 系统字体库 + �
   3. **Kindle 系统**：`/usr/java/lib/fonts`、`/usr/share/fonts`、`/usr/local/fonts`、`/opt/amazon/ebook/fonts`。
 
   收录 `.ttf/.otf/.ttc`（TTC 取第 0 个字体），自动跳过文件名带 bold/italic/oblique 的变体与损坏文件，并校验含中文字形「新」；同目录下同族 Regular + Bold 自动配对为常规/粗体，没有 Bold 时用 Regular 模拟。点选后立即加载、重排并保位（与改字号共用同一套锚点），写入 `data/settings.txt`（`reader_font` + 非内置时 `reader_font_path`），重启自动恢复；文件丢失或加载失败则回退内置字体。**缺字回退**：所选字体缺某个字（如 `‹`）时，该字自动用内置思源黑体渲染，不会出现方框。
-- **刷新机制（v1.1）**：每次进入「热榜」或任一「板块」都会清空旧列表并重新请求第一页（不显示上次的缓存）；应用启动、从待机唤醒时同样清空内存中的列表与阅读状态，离线文章保留不变。
+- **刷新机制（v1.1 + v1.1.2 加固）**：每次进入「热榜」或任一「板块」都会清空旧列表并重新请求第一页（不显示上次的缓存）；每次列表请求都带唯一的 `_t=<时间><序号>` 防缓存参数与 `Cache-Control: no-cache` / `Pragma: no-cache` 请求头，绕开中间缓存，保证拿到最新内容。目录页右上角显示「**HH:MM 更新 · N 条**」标明本次请求成功的时刻，`data/run.log` 也会记录「…重新请求成功：N 条，更新于 HH:MM，首条：…」。应用启动、从待机唤醒时同样清空内存中的列表与阅读状态，离线文章保留不变。
+- **升级自动重启（v1.1.2）**：KUAL 启动 / 书库《新闻》入口在启动前会先结束仍在运行的旧实例，覆盖新二进制后再点启动即可运行新版本，不会因为旧进程存活而继续显示旧界面。
 - **待机唤醒（v1.1）**：主循环用 `CLOCK_BOOTTIME` 与 `CLOCK_MONOTONIC` 的差值识别设备休眠（差值 > 2 秒视为待机唤醒）；唤醒后丢弃当前界面与阅读位置、回到书架并整屏带闪刷新（`GC16 -f`），解决唤醒后白屏。
 - **纯黑文字**：墨水屏上所有文字统一纯黑（灰度 0），仅卡片底色（245）、选中底色与分隔线（200）保留浅灰层次。
 - **翻页**：点正文 / 左滑 / 物理右方向键翻下一页；到本文末页自动进入下一篇（列表末尾且还有更多时自动加载下一页）。右滑 / 物理左方向键回翻，第 1 页再往前切换上一篇。
@@ -75,7 +76,7 @@ v1.1 新增：**字体选择**（内置思源黑体 + Kindle 系统字体库 + �
 
 ## 安装（预编译包）
 
-下载 [Releases](https://github.com/koukanana/kindle-news-reader/releases) 里最新的 `newsreader-kindle-v1.1.1.zip` 并解压，得到：
+下载 [Releases](https://github.com/koukanana/kindle-news-reader/releases) 里最新的 `newsreader-kindle-v1.1.2.zip` 并解压，得到：
 
 ```
 newsreader/                → 拷到 Kindle 根目录 /mnt/us/newsreader/
@@ -159,16 +160,16 @@ sh scripts/deploy_usb.sh                 # 默认 /Volumes/Kindle（macOS），�
 无需 Kindle，直接在本机跑：
 
 ```sh
-make test          # test_core（205 条断言）+ preview（171 条断言，输出 74 帧 800×1200 PNG 到 preview/）
+make test          # test_core（212 条断言）+ preview（175 条断言，输出 74 帧 800×1200 PNG 到 preview/）
 make test-san      # 同上，开启 AddressSanitizer + UBSan
 make preview       # 只重新生成预览截图
 make live-check    # 联网冒烟：用内置 HTTPS 客户端走真实接口（腾讯热榜/频道/正文、头条热榜/频道/正文/微头条/话题）
 make syntax-check  # 用 tests/stub 里的最小 Linux 头文件桩检查平台层 fb.c / input.c / main.c
 ```
 
-`tests/preview.c` 用夹具假网络（按 URL/请求体路由到 `tests/fixtures/`）驱动真实状态机：书架 → 腾讯热榜（目录每页 10 条、第 10 条可点开）→ 阅读 → `⋯` 菜单开/关/点外关闭/返回键关闭 → 选字号 80%/60%/150%/100% 与重排保位置、取消不改字号、`settings.txt` 落盘与重启读取 → **选择字体面板**（分页 10 条/页、内置项、跳过 Bold 变体、翻页、切到 SampleSong 并保位、`reader_font_path` 落盘、切回内置、重启恢复、字体丢失回退）→ **重进热榜/板块重新请求并显示新内容** → 菜单上一篇/下一篇直接切换文章（非末页也不翻页）与点按、滑动翻页 → 保存离线 → 离线重开 → 腾讯板块翻 3 页并点开「历史」→ 头条板块翻 3 页 → 头条财经 → 加载更多 / 滑动翻页 → 微头条 → 头条热榜话题聚合 → **待机唤醒回书架并整屏刷新** → 断网错误弹层 → 返回键退出。
+`tests/preview.c` 用夹具假网络（按 URL/请求体路由到 `tests/fixtures/`）驱动真实状态机：书架 → 腾讯热榜（目录每页 10 条、第 10 条可点开）→ 阅读 → `⋯` 菜单开/关/点外关闭/返回键关闭 → 选字号 80%/60%/150%/100% 与重排保位置、取消不改字号、`settings.txt` 落盘与重启读取 → **选择字体面板**（分页 10 条/页、内置项、跳过 Bold 变体、翻页、切到 SampleSong 并保位、`reader_font_path` 落盘、切回内置、重启恢复、字体丢失回退）→ **重进热榜/板块重新请求并显示新内容** → 菜单上一篇/下一篇直接切换文章（非末页也不翻页）与点按、滑动翻页 → 重新请求带唯一 `_t` 与 no-cache、目录记录 HH:MM 更新时间 → 保存离线 → 离线重开 → 腾讯板块翻 3 页并点开「历史」→ 头条板块翻 3 页 → 头条财经 → 加载更多 / 滑动翻页 → 微头条 → 头条热榜话题聚合 → **待机唤醒回书架并整屏刷新** → 断网错误弹层 → 返回键退出。
 
-当前状态：`test_core 205 passed, 0 failed`；`preview 171 passed, 0 failed`（74 帧）；ASan/UBSan 无报错无泄漏。
+当前状态：`test_core 212 passed, 0 failed`；`preview 175 passed, 0 failed`（74 帧）；ASan/UBSan 无报错无泄漏。
 
 ## 已知限制
 
@@ -225,8 +226,8 @@ make syntax-check  # 用 tests/stub 里的最小 Linux 头文件桩检查平台�
 │   └── cacert.pem            # Mozilla CA 证书包
 ├── fonts/noto/               # Noto Sans SC Regular/Bold OTF（SIL OFL 1.1）
 ├── tests/
-│   ├── test_core.c           # 205 条解析/存储/工具/板块表/字体目录断言
-│   ├── preview.c             # 假网络驱动全流程，171 条断言 + 74 帧 PNG
+│   ├── test_core.c           # 212 条解析/存储/工具/板块表/字体目录/请求防缓存断言
+│   ├── preview.c             # 假网络驱动全流程，175 条断言 + 74 帧 PNG
 │   ├── fixtures/             # 公开接口响应样本
 │   └── stub/linux/           # 宿主机语法检查用的最小 Linux 头文件桩
 ├── tools/
