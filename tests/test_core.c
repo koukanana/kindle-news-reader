@@ -1,13 +1,19 @@
-/* 核心模块单元测试：JSON / HTML 清洗 / 榜单与正文解析 / 请求构造 */
+/* 核心模块单元测试：JSON / HTML 清洗 / 榜单与正文解析 / 请求构造 / 字体目录扫描 */
+#define _DARWIN_C_SOURCE 1
+#define _POSIX_C_SOURCE 200809L
+
+#include "../src/font.h"
 #include "../src/json.h"
 #include "../src/sources.h"
 #include "../src/text.h"
 #include "../src/util.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 extern void tzset(void);
 
 static int passed = 0, failed = 0;
@@ -410,6 +416,85 @@ static void test_feeds_table(void) {
     }
 }
 
+
+/* 字体目录扫描：内置 + 额外字体文件夹 + CJK 校验 + 变体过滤 + Bold 同族配对 + 显示名 */
+static void test_font_catalog(void) {
+    char tmpl[] = "/tmp/nr-fonttest-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "font test temp dir");
+    if (!dir) return;
+    char absreg[PATH_MAX], absbold[PATH_MAX];
+    CHECK(realpath("fonts/noto/NotoSansSC-Regular.otf", absreg) != NULL, "realpath bundled regular");
+    CHECK(realpath("fonts/noto/NotoSansSC-Bold.otf", absbold) != NULL, "realpath bundled bold");
+    char p1[PATH_MAX], p2[PATH_MAX], pbad[PATH_MAX], pital[PATH_MAX];
+    snprintf(p1, sizeof(p1), "%s/SampleSong-Regular.otf", dir);
+    snprintf(p2, sizeof(p2), "%s/SampleSong-Bold.otf", dir);
+    snprintf(pbad, sizeof(pbad), "%s/Broken-Regular.ttf", dir);
+    snprintf(pital, sizeof(pital), "%s/SampleSong-Italic.otf", dir);
+    CHECK(symlink(absreg, p1) == 0 && symlink(absbold, p2) == 0, "symlink sample fonts");
+    CHECK(symlink(absreg, pital) == 0, "symlink italic variant");
+    CHECK(write_file(pbad, "not a font file", 15) == 0, "write broken font file");
+
+    FontCatalog c;
+    font_catalog_init(&c);
+    int n = font_catalog_scan(&c, "fonts/noto", dir);
+    CHECK(n >= 2, "catalog scans bundled + extra font dir");
+    int ib = -1, is = -1, bad_or_variant = 0;
+    for (int i = 0; i < c.n; i++) {
+        FontEntry *e = &c.v[i];
+        if (strcmp(e->name, "思源黑体") == 0) ib = i;
+        if (strcmp(e->name, "SampleSong") == 0) is = i;
+        if (strstr(e->name, "Bold") || strstr(e->name, "Italic") || strstr(e->name, "Broken") ||
+            strstr(e->path, "Bold") || strstr(e->path, "Italic") || strstr(e->path, "Broken"))
+            bad_or_variant++;
+    }
+    CHECK(bad_or_variant == 0, "Bold/Italic variants and unusable fonts are not listed");
+    CHECK(ib >= 0 && strcmp(c.v[ib].source, "内置") == 0 &&
+              strstr(c.v[ib].path, "NotoSansSC-Regular.otf") != NULL,
+          "bundled font listed first as 内置 思源黑体");
+    CHECK(ib == 0, "bundled font is the first catalog entry");
+    CHECK(is >= 0 && strcmp(c.v[is].source, "字体文件夹") == 0 &&
+              strstr(c.v[is].path, "SampleSong-Regular.otf") != NULL,
+          "extra dir font listed as 字体文件夹");
+    if (ib >= 0) {
+        char *bb = font_bold_sibling(c.v[ib].path);
+        CHECK(bb && strstr(bb, "NotoSansSC-Bold.otf") != NULL, "bundled bold sibling paired");
+        free(bb);
+    }
+    if (is >= 0) {
+        char *bs = font_bold_sibling(c.v[is].path);
+        CHECK(bs && strstr(bs, "SampleSong-Bold.otf") != NULL, "same-family bold sibling paired");
+        Font *f = font_load(c.v[is].path, bs);
+        CHECK(font_ready(f), "selected font loads with paired bold");
+        CHECK(font_regular_path(f) && strcmp(font_regular_path(f), c.v[is].path) == 0,
+              "font_regular_path reports loaded file");
+        CHECK(font_measure(f, "新闻", (int)strlen("新闻"), 24, 0) > 0, "selected font renders CJK glyphs");
+        font_free(f);
+        free(bs);
+    }
+    font_catalog_free(&c);
+
+    char *nm = font_display_name("/x/y/MyFont-Regular.ttf", 0);
+    CHECK(nm && strcmp(nm, "MyFont") == 0, "display name strips -Regular");
+    free(nm);
+    nm = font_display_name("/x/y/Plain.otf", 0);
+    CHECK(nm && strcmp(nm, "Plain") == 0, "display name strips extension");
+    free(nm);
+    nm = font_display_name("/whatever/NotoSansSC-Regular.otf", 1);
+    CHECK(nm && strcmp(nm, "思源黑体") == 0, "bundled display name is 思源黑体");
+    free(nm);
+    const char *legacy = "legacy-name.ttf";
+    nm = font_display_name(legacy, 0);
+    CHECK(nm && strcmp(nm, "legacy-name") == 0, "display name handles bare filename");
+    free(nm);
+
+    unlink(p1);
+    unlink(p2);
+    unlink(pbad);
+    unlink(pital);
+    rmdir(dir);
+}
+
 int main(void) {
     setenv("TZ", "Asia/Shanghai", 1);
     tzset();
@@ -418,6 +503,7 @@ int main(void) {
     test_qq();
     test_toutiao();
     test_feeds_table();
+    test_font_catalog();
     printf("\n%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

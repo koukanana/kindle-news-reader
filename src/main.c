@@ -4,6 +4,7 @@
  * 直接读 /dev/input/event* 触摸与按键，不依赖 Android/KUAL 框架运行时。
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE 1 /* CLOCK_BOOTTIME */
 
 #include "app.h"
 #include "fb.h"
@@ -37,9 +38,20 @@ typedef struct {
     int shot_max;
 } PresentCtx;
 
+#ifndef CLOCK_BOOTTIME
+#define CLOCK_BOOTTIME 7 /* 老 libc 头文件没有时用 Linux 通用编号；不支持则 clock_gettime 失败后自动跳过检测 */
+#endif
+
 static long long mono_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + (long long)(ts.tv_nsec / 1000000);
+}
+
+/* 含休眠时间的时钟（CLOCK_MONOTONIC 在待机期间暂停，BOOTTIME 继续走） */
+static long long boot_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) return -1;
     return (long long)ts.tv_sec * 1000 + (long long)(ts.tv_nsec / 1000000);
 }
 
@@ -170,12 +182,30 @@ int main(int argc, char **argv) {
     app_init(&app, w, h, font, home, net_fetch, NULL, hooks);
     app_start(&app);
 
+    /* 主循环：最多 500ms 醒来一次，比较 BOOTTIME 与 MONOTONIC 差值判断是否经历待机唤醒。
+     * 休眠期间 MONOTONIC 停走而 BOOTTIME 继续，两者差值突然变大（> 2s）即为从待机恢复。 */
+    long long prev_boot = boot_ms();
+    long long prev_mono = mono_ms();
+    if (prev_boot < 0) fprintf(stderr, "newsreader: CLOCK_BOOTTIME 不可用，待机唤醒检测关闭\n");
     while (!app.quit && !g_stop) {
-        int rc = input_poll(input, 60000, &app, cb_tap, cb_swipe, cb_key);
+        int rc = input_poll(input, 500, &app, cb_tap, cb_swipe, cb_key);
         if (rc < 0) {
             fprintf(stderr, "newsreader: 读取输入失败，退出\n");
             break;
         }
+        long long nb = boot_ms();
+        long long nm = mono_ms();
+        if (prev_boot > 0 && nb > 0) {
+            long long db = nb - prev_boot;
+            long long dm = nm - prev_mono;
+            if (db - dm > 2000) {
+                fprintf(stderr, "newsreader: 检测到待机唤醒（休眠约 %lld ms），回到书架并整屏刷新\n",
+                        db - dm);
+                app_on_resume(&app);
+            }
+        }
+        prev_boot = nb;
+        prev_mono = nm;
     }
     fprintf(stderr, "newsreader: 退出\n");
 

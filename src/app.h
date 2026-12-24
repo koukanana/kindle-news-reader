@@ -38,6 +38,10 @@ enum {
     ACT_READER_PANEL_CLOSE, /* 关闭菜单 / 字号选择面板 */
     ACT_FONT_OPEN,        /* 菜单「字体大小」→ 字号选择模式 */
     ACT_FONT_PICK,        /* arg: 选中的字号百分比 */
+    ACT_FONT_FACE_OPEN,   /* 菜单「字体」→ 选择字体（系统字体库 / 字体文件夹） */
+    ACT_FONT_FACE_PICK,   /* arg: 字体在 font_catalog 中的下标 */
+    ACT_FONT_FACE_PREV,   /* 字体列表上一页 */
+    ACT_FONT_FACE_NEXT,   /* 字体列表下一页 */
     ACT_MODAL_CLOSE,
     ACT_OPEN_OFFLINE,     /* arg: index in offline list */
     ACT_OFFLINE_ALL,
@@ -123,7 +127,15 @@ typedef struct App {
     int nrpages, rpages_cap;
     int reader_saved;
     int font_pct;   /* 阅读字号百分比（预设 60–150，默认 100），存 settings.txt */
-    int reader_panel;     /* 阅读页浮层：0 无，1 操作菜单，2 字号选择 */
+    char *font_path;      /* 当前字体文件（常规体） */
+    char *font_dir;       /* 内置字体目录（启动时传入的默认字体所在目录） */
+    char *font_name;      /* 当前字体显示名 */
+    Font *font_owned;     /* App 自己加载的字体（切字体/读取 settings），app_free 时释放 */
+    FontCatalog font_catalog; /* 字体列表（首次打开「选择字体」时扫描并缓存） */
+    int font_catalog_loaded;
+    int fontface_page;    /* 选择字体面板当前页 */
+    int fontface_rows;    /* 选择字体面板每页行数（渲染时计算） */
+    int reader_panel;     /* 阅读页浮层：0 无，1 操作菜单，2 字号选择，3 选择字体 */
     int panel_hit_start;  /* 浮层命中区在 hits 中的起始下标 */
 } App;
 
@@ -137,5 +149,7 @@ void app_swipe(App *a, int x0, int y0, int x1, int y1);
 void app_key(App *a, int key);
 void app_set_now(App *a, long long epoch);
 void app_reload_offline(App *a);
+/* 待机唤醒：终止当前阅读/列表状态、清空已缓存列表与弹层，回到书架并整屏刷新 */
+void app_on_resume(App *a);
 
 #endif

@@ -1,10 +1,12 @@
 #include "font.h"
 #include "util.h"
 
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #if defined(__GNUC__)
@@ -32,11 +34,16 @@ typedef struct GlyphNode {
 struct Font {
     unsigned char *data[2];
     size_t size[2];
+    char *path[2];
     stbtt_fontinfo info[2];
     int loaded[2];
     GlyphNode *buckets[BUCKETS];
     int count;
 };
+
+static Font *g_fallback = NULL;
+
+void font_set_fallback(Font *f) { g_fallback = f; }
 
 static int init_one(Font *f, int idx, const char *path) {
     size_t len = 0;
@@ -49,6 +56,7 @@ static int init_one(Font *f, int idx, const char *path) {
     }
     f->data[idx] = data;
     f->size[idx] = len;
+    f->path[idx] = xstrdup(path);
     f->loaded[idx] = 1;
     return 1;
 }
@@ -66,6 +74,7 @@ Font *font_load(const char *regular_path, const char *bold_path) {
 
 void font_free(Font *f) {
     if (!f) return;
+    if (g_fallback == f) g_fallback = NULL;
     for (int i = 0; i < BUCKETS; i++) {
         GlyphNode *n = f->buckets[i];
         while (n) {
@@ -77,10 +86,14 @@ void font_free(Font *f) {
     }
     free(f->data[0]);
     free(f->data[1]);
+    free(f->path[0]);
+    free(f->path[1]);
     free(f);
 }
 
 int font_ready(const Font *f) { return f && f->loaded[0]; }
+
+const char *font_regular_path(const Font *f) { return (f && f->loaded[0]) ? f->path[0] : NULL; }
 
 static void clear_cache(Font *f) {
     for (int i = 0; i < BUCKETS; i++) {
@@ -110,6 +123,11 @@ static GlyphNode *get_glyph(Font *f, int cp, int px, int bold) {
     n->px = px;
     n->bold = bold;
     const stbtt_fontinfo *info = &f->info[bold];
+    /* 当前字体缺该字形时回退到内置字体（例如拉丁/日文字体缺 ‹ › “” 等符号） */
+    if (stbtt_FindGlyphIndex(info, cp) == 0 && g_fallback && font_ready(g_fallback)) {
+        int fb = (bold && g_fallback->loaded[1]) ? 1 : 0;
+        if (stbtt_FindGlyphIndex(&g_fallback->info[fb], cp) != 0) info = &g_fallback->info[fb];
+    }
     float scale = stbtt_ScaleForMappingEmToPixels(info, (float)px);
     int adv = 0, lsb = 0;
     stbtt_GetCodepointHMetrics(info, cp, &adv, &lsb);
@@ -169,4 +187,245 @@ int font_draw(Canvas *c, Font *f, int x, int baseline_y, const char *text, int n
         pen += g->advance;
     }
     return pen;
+}
+
+/* ------------------------------------------------------------------ */
+/* 字体目录扫描与显示名                                                   */
+/* ------------------------------------------------------------------ */
+
+#define FONT_SCAN_MAX 80
+#define FONT_SCAN_DEPTH 3
+
+void font_catalog_init(FontCatalog *c) {
+    if (!c) return;
+    memset(c, 0, sizeof(*c));
+}
+
+void font_catalog_clear(FontCatalog *c) {
+    if (!c) return;
+    for (int i = 0; i < c->n; i++) {
+        free(c->v[i].path);
+        free(c->v[i].name);
+        free(c->v[i].source);
+    }
+    free(c->v);
+    c->v = NULL;
+    c->n = 0;
+    c->cap = 0;
+}
+
+void font_catalog_free(FontCatalog *c) { font_catalog_clear(c); }
+
+static char ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+static int ascii_ieq(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (ascii_lower(a[i]) != ascii_lower(b[i])) return 0;
+    }
+    return 1;
+}
+
+static int ascii_starts_ci(const char *s, const char *prefix, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (!s[i] || ascii_lower(s[i]) != ascii_lower(prefix[i])) return 0;
+    }
+    return 1;
+}
+
+static const char *base_name(const char *path) {
+    if (!path) return "";
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+static int has_font_ext(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (!dot) return 0;
+    char e[8];
+    size_t n = strlen(dot);
+    if (n >= sizeof(e)) return 0;
+    for (size_t i = 0; i <= n; i++) {
+        char ch = dot[i];
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+        e[i] = ch;
+    }
+    return strcmp(e, ".ttf") == 0 || strcmp(e, ".otf") == 0 || strcmp(e, ".ttc") == 0;
+}
+
+/* 文件名含 bold/italic/oblique 的视为变体：不单独列出，选同族常规字体时自动配对 */
+static int is_variant_name(const char *name) {
+    return ci_strstr(name, "bold") || ci_strstr(name, "italic") || ci_strstr(name, "oblique");
+}
+
+/* 校验字体文件：可被 stb_truetype 解析，且含中文字形「新」（纯英文字体/符号字体不收录） */
+static int font_file_usable(const char *path) {
+    size_t len = 0;
+    unsigned char *data = (unsigned char *)read_file(path, &len);
+    if (!data || len < 32 || len > (size_t)48 * 1024 * 1024) {
+        free(data);
+        return 0;
+    }
+    int ok = 0;
+    int off = stbtt_GetFontOffsetForIndex(data, 0);
+    stbtt_fontinfo info;
+    if (off >= 0 && stbtt_InitFont(&info, data, off)) {
+        if (stbtt_FindGlyphIndex(&info, 0x65B0) != 0) ok = 1;
+    }
+    free(data);
+    return ok;
+}
+
+char *font_display_name(const char *path, int bundled) {
+    if (bundled) return xstrdup("思源黑体");
+    const char *base = base_name(path);
+    char *stem = xstrdup(base ? base : "");
+    char *dot = strrchr(stem, '.');
+    if (dot) *dot = '\0';
+    static const char *const suffixes[] = {"-Regular", "_Regular", " Regular", "-Normal",
+                                           "_Normal",  " Normal",  "-Book",    "_Book",
+                                           " Book",    "-Medium",  "_Medium",  " Medium", NULL};
+    for (int i = 0; suffixes[i]; i++) {
+        size_t sl = strlen(suffixes[i]);
+        size_t tl = strlen(stem);
+        if (tl > sl && ascii_ieq(stem + tl - sl, suffixes[i], sl)) {
+            stem[tl - sl] = '\0';
+            break;
+        }
+    }
+    if (!*stem) {
+        free(stem);
+        return xstrdup(base);
+    }
+    return stem;
+}
+
+static void catalog_add(FontCatalog *c, char *path, char *name, const char *source) {
+    if (c->n >= FONT_SCAN_MAX) {
+        free(path);
+        free(name);
+        return;
+    }
+    const char *nb = base_name(path);
+    for (int i = 0; i < c->n; i++) {
+        const char *eb = base_name(c->v[i].path);
+        if (strcmp(c->v[i].path, path) == 0 || ascii_ieq(eb, nb, strlen(eb) + 1)) {
+            free(path);
+            free(name);
+            return;
+        }
+    }
+    if (c->n == c->cap) {
+        c->cap = c->cap ? c->cap * 2 : 8;
+        c->v = xrealloc(c->v, (size_t)c->cap * sizeof(FontEntry));
+    }
+    FontEntry *e = &c->v[c->n++];
+    e->path = path;
+    e->name = name;
+    e->source = xstrdup(source);
+}
+
+static int cmp_strp(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* 递归扫描一个目录（最多 FONT_SCAN_DEPTH 层）：按文件名排序保证顺序稳定 */
+static void scan_dir_rec(FontCatalog *c, const char *dir, const char *source, int bundled,
+                         int depth) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    char **names = NULL;
+    int nn = 0, cap = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        if (nn == cap) {
+            cap = cap ? cap * 2 : 16;
+            names = xrealloc(names, (size_t)cap * sizeof(char *));
+        }
+        names[nn++] = xstrdup(de->d_name);
+    }
+    closedir(d);
+    if (nn > 1) qsort(names, (size_t)nn, sizeof(char *), cmp_strp);
+    for (int i = 0; i < nn; i++) {
+        char *full = path_join(dir, names[i]);
+        struct stat st;
+        if (stat(full, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                if (depth < FONT_SCAN_DEPTH) scan_dir_rec(c, full, source, bundled, depth + 1);
+            } else if (S_ISREG(st.st_mode) && has_font_ext(names[i]) &&
+                       !is_variant_name(names[i]) && font_file_usable(full)) {
+                char *name = font_display_name(full, bundled);
+                catalog_add(c, full, name, source);
+                full = NULL; /* 所有权交给 catalog */
+            }
+        }
+        free(full);
+        free(names[i]);
+    }
+    free(names);
+}
+
+int font_catalog_scan(FontCatalog *c, const char *bundled_dir, const char *extra_dirs) {
+    if (!c) return 0;
+    font_catalog_clear(c);
+    if (bundled_dir && *bundled_dir) scan_dir_rec(c, bundled_dir, "内置", 1, 0);
+    if (extra_dirs && *extra_dirs) {
+        char *copy = xstrdup(extra_dirs);
+        char *p = copy;
+        while (p) {
+            char *colon = strchr(p, ':');
+            if (colon) *colon = '\0';
+            if (*p) scan_dir_rec(c, p, "字体文件夹", 0, 0);
+            p = colon ? colon + 1 : NULL;
+        }
+        free(copy);
+    }
+    static const char *const user_dirs[] = {"/mnt/us/newsreader/fonts", "/mnt/us/fonts",
+                                            "/mnt/us/koreader/fonts", "/var/local/fonts", NULL};
+    for (int i = 0; user_dirs[i]; i++) scan_dir_rec(c, user_dirs[i], "字体文件夹", 0, 0);
+    static const char *const sys_dirs[] = {"/usr/java/lib/fonts", "/usr/share/fonts",
+                                           "/usr/local/fonts", "/opt/amazon/ebook/fonts", NULL};
+    for (int i = 0; sys_dirs[i]; i++) scan_dir_rec(c, sys_dirs[i], "Kindle 系统", 0, 0);
+    return c->n;
+}
+
+char *font_bold_sibling(const char *regular_path) {
+    if (!regular_path || !*regular_path) return NULL;
+    char *dir = dir_name(regular_path);
+    const char *base = base_name(regular_path);
+    size_t plen = strcspn(base, "-_ ");
+    if (plen == 0) plen = strlen(base);
+    char *found = NULL;
+    DIR *d = opendir(dir);
+    if (d) {
+        char **names = NULL;
+        int nn = 0, cap = 0;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            if (nn == cap) {
+                cap = cap ? cap * 2 : 16;
+                names = xrealloc(names, (size_t)cap * sizeof(char *));
+            }
+            names[nn++] = xstrdup(de->d_name);
+        }
+        closedir(d);
+        if (nn > 1) qsort(names, (size_t)nn, sizeof(char *), cmp_strp);
+        for (int i = 0; i < nn; i++) {
+            const char *nm = names[i];
+            char sep = nm[plen];
+            if (strcmp(nm, base) != 0 && has_font_ext(nm) && ci_strstr(nm, "bold") &&
+                ascii_starts_ci(nm, base, plen) &&
+                (sep == '-' || sep == '_' || sep == ' ' || sep == '.' || sep == '\0')) {
+                found = path_join(dir, nm);
+                break;
+            }
+        }
+        for (int i = 0; i < nn; i++) free(names[i]);
+        free(names);
+    }
+    free(dir);
+    return found;
 }

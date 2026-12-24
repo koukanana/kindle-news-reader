@@ -22,6 +22,17 @@ static int app_hu(const App *a) {
     return (int)lroundf((float)a->canvas.h / s);
 }
 
+/* path 是否在目录 dir 下（仅做字符串前缀判断，不访问文件系统） */
+static int path_in_dir(const char *path, const char *dir) {
+    if (!path || !dir || !*dir) return 0;
+    size_t dl = strlen(dir);
+    if (strncmp(path, dir, dl) != 0) return 0;
+    return path[dl] == '/' || path[dl] == '\0';
+}
+
+/* 当前/候选字体路径是否属于随应用分发的内置字体目录 */
+static int font_is_bundled(const App *a, const char *path) { return path_in_dir(path, a->font_dir); }
+
 /* ------------------------------------------------------------------ */
 /* 提示、弹层与点击区域                                                  */
 /* ------------------------------------------------------------------ */
@@ -381,7 +392,9 @@ static int fs_u(const App *a, int base_u) {
     return v;
 }
 
-/* 设置文件：<home>/settings.txt，逐行 key=value */
+/* 设置文件：<home>/settings.txt，逐行 key=value
+ *   reader_font=80                 阅读字号百分比（预设档位）
+ *   reader_font_path=/path/x.otf   自定义字体（内置字体不写这一行） */
 static void load_settings(App *a) {
     a->font_pct = FONT_PCT_DEFAULT;
     char *path = path_join(a->home, "settings.txt");
@@ -389,17 +402,77 @@ static void load_settings(App *a) {
     char *txt = read_file(path, &len);
     free(path);
     if (!txt) return;
-    const char *k = strstr(txt, "reader_font=");
-    if (k) a->font_pct = clamp_font_pct(atoi(k + 12));
+    char *saved_font = NULL;
+    char *p = txt;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = '\0';
+        size_t l = strlen(p);
+        while (l > 0 && (p[l - 1] == '\r' || p[l - 1] == ' ' || p[l - 1] == '\t')) p[--l] = '\0';
+        if (strncmp(p, "reader_font=", 12) == 0) {
+            a->font_pct = clamp_font_pct(atoi(p + 12));
+        } else if (strncmp(p, "reader_font_path=", 17) == 0 && p[17]) {
+            free(saved_font);
+            saved_font = xstrdup(p + 17);
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
     free(txt);
+    /* 上次选过的自定义字体还在就用它；文件被删或损坏则回退到内置字体 */
+    if (saved_font && *saved_font && strcmp(saved_font, a->font_path) != 0) {
+        char *bold = font_bold_sibling(saved_font);
+        Font *nf = font_load(saved_font, bold);
+        free(bold);
+        if (font_ready(nf)) {
+            a->font = nf;
+            a->font_owned = nf;
+            free(a->font_path);
+            a->font_path = xstrdup(saved_font);
+            free(a->font_name);
+            a->font_name = font_display_name(saved_font, font_is_bundled(a, saved_font));
+        } else {
+            font_free(nf);
+        }
+    }
+    free(saved_font);
 }
 
 static void save_settings(const App *a) {
     char *path = path_join(a->home, "settings.txt");
-    char buf[64];
-    int n = snprintf(buf, sizeof(buf), "reader_font=%d\n", a->font_pct);
-    if (n > 0) write_file(path, buf, (size_t)n);
+    Buf b;
+    buf_init(&b);
+    buf_printf(&b, "reader_font=%d\n", a->font_pct);
+    if (a->font_path && *a->font_path && !font_is_bundled(a, a->font_path))
+        buf_printf(&b, "reader_font_path=%s\n", a->font_path);
+    if (b.s) write_file(path, b.s, b.len);
+    buf_free(&b);
     free(path);
+}
+
+/* 关闭/清空当前列表缓存（回到书架、唤醒、重新进入热榜/板块前都会清掉，保证重新请求最新资源） */
+static void reset_list_cache(App *a) {
+    itemlist_free(&a->items);
+    itemlist_init(&a->items);
+    a->feed = NULL;
+    a->list_offline = 0;
+    a->list_from = 0;
+    free(a->list_title);
+    a->list_title = NULL;
+    memset(&a->cursor, 0, sizeof(a->cursor));
+    a->has_more = 0;
+    a->list_page = 0;
+    a->list_pages = 0;
+}
+
+static void reset_reader(App *a) {
+    free_rpages(a);
+    doc_free(&a->rdoc);
+    doc_init(&a->rdoc);
+    a->reader_index = -1;
+    a->reader_page = 0;
+    a->reader_panel = 0;
+    a->reader_saved = 0;
 }
 
 static void build_reader_pages(App *a, const Item *item, Doc *doc) {
@@ -439,7 +512,14 @@ static void build_reader_pages(App *a, const Item *item, Doc *doc) {
     if (a->nrpages == 0) rb_newpage(&b);
 }
 
-/* 字号变化后重排并尽量停留在原来的文字位置：优先找页首整行，其次按前 3 个字符找，最后按比例估算 */
+/* 阅读位置锚点：字号/字体变化后重排并尽量停留在原来的文字位置：
+   优先找页首整行，其次按前 3 个字符找，最后按比例估算 */
+typedef struct {
+    char *anchor;
+    char *prefix;
+    int page, total;
+} ReadAnchor;
+
 static char *utf8_prefix(const char *s, int max_cp) {
     if (!s || !*s) return NULL;
     size_t i = 0, len = strlen(s);
@@ -455,6 +535,63 @@ static char *utf8_prefix(const char *s, int max_cp) {
     return xstrndup(s, i);
 }
 
+static void read_anchor_capture(App *a, ReadAnchor *an) {
+    memset(an, 0, sizeof(*an));
+    an->page = a->reader_page;
+    an->total = a->nrpages;
+    if (a->reader_index < 0 || a->reader_index >= a->items.n) return;
+    if (an->page < 0 || an->page >= a->nrpages) return;
+    RPage *p = &a->rpages[an->page];
+    for (int i = 0; i < p->n; i++) {
+        if (p->lines[i].type == 0 && p->lines[i].text && *p->lines[i].text) {
+            an->anchor = xstrdup(p->lines[i].text);
+            an->prefix = utf8_prefix(p->lines[i].text, 3);
+            break;
+        }
+    }
+}
+
+static void read_anchor_free(ReadAnchor *an) {
+    free(an->anchor);
+    free(an->prefix);
+    an->anchor = NULL;
+    an->prefix = NULL;
+}
+
+static int read_anchor_page(App *a, const ReadAnchor *an) {
+    int page = -1;
+    if (an->anchor) {
+        for (int i = 0; i < a->nrpages && page < 0; i++)
+            for (int k = 0; k < a->rpages[i].n; k++) {
+                RLine *ln = &a->rpages[i].lines[k];
+                if (ln->type == 0 && ln->text && strcmp(ln->text, an->anchor) == 0) {
+                    page = i;
+                    break;
+                }
+            }
+    }
+    if (page < 0 && an->prefix) {
+        size_t plen = strlen(an->prefix);
+        for (int i = 0; i < a->nrpages && page < 0; i++)
+            for (int k = 0; k < a->rpages[i].n; k++) {
+                RLine *ln = &a->rpages[i].lines[k];
+                if (ln->type == 0 && ln->text && strncmp(ln->text, an->prefix, plen) == 0) {
+                    page = i;
+                    break;
+                }
+            }
+    }
+    if (page < 0) {
+        if (an->total > 1 && an->page > 0)
+            page = (int)lroundf((float)an->page * (float)a->nrpages / (float)an->total);
+        else
+            page = 0;
+    }
+    if (page < 0) page = 0;
+    if (page >= a->nrpages) page = a->nrpages - 1;
+    return page;
+}
+
 static void apply_font_pct(App *a, int new_pct) {
     new_pct = clamp_font_pct(new_pct);
     if (new_pct == a->font_pct) return;
@@ -463,63 +600,77 @@ static void apply_font_pct(App *a, int new_pct) {
         save_settings(a);
         return;
     }
-    int old_page = a->reader_page;
-    int old_total = a->nrpages;
-    char *anchor = NULL, *prefix = NULL;
-    if (old_page >= 0 && old_page < a->nrpages) {
-        RPage *p = &a->rpages[old_page];
-        for (int i = 0; i < p->n; i++) {
-            if (p->lines[i].type == 0 && p->lines[i].text && *p->lines[i].text) {
-                anchor = xstrdup(p->lines[i].text);
-                prefix = utf8_prefix(p->lines[i].text, 3);
-                break;
-            }
-        }
-    }
+    ReadAnchor an;
+    read_anchor_capture(a, &an);
     int old_pct = a->font_pct;
     a->font_pct = new_pct;
     build_reader_pages(a, &a->items.v[a->reader_index], &a->rdoc);
     if (a->nrpages == 0) { /* 理论上不会发生，兜底回滚 */
         a->font_pct = old_pct;
         build_reader_pages(a, &a->items.v[a->reader_index], &a->rdoc);
-        free(anchor);
-        free(prefix);
+        read_anchor_free(&an);
         return;
     }
-    int page = -1;
-    if (anchor) {
-        for (int i = 0; i < a->nrpages && page < 0; i++)
-            for (int k = 0; k < a->rpages[i].n; k++) {
-                RLine *ln = &a->rpages[i].lines[k];
-                if (ln->type == 0 && ln->text && strcmp(ln->text, anchor) == 0) {
-                    page = i;
-                    break;
-                }
-            }
-    }
-    if (page < 0 && prefix) {
-        size_t plen = strlen(prefix);
-        for (int i = 0; i < a->nrpages && page < 0; i++)
-            for (int k = 0; k < a->rpages[i].n; k++) {
-                RLine *ln = &a->rpages[i].lines[k];
-                if (ln->type == 0 && ln->text && strncmp(ln->text, prefix, plen) == 0) {
-                    page = i;
-                    break;
-                }
-            }
-    }
-    if (page < 0) {
-        if (old_total > 1 && old_page > 0)
-            page = (int)lroundf((float)old_page * (float)a->nrpages / (float)old_total);
-        else
-            page = 0;
-    }
-    if (page < 0) page = 0;
-    if (page >= a->nrpages) page = a->nrpages - 1;
-    a->reader_page = page;
+    a->reader_page = read_anchor_page(a, &an);
     save_settings(a);
-    free(anchor);
-    free(prefix);
+    read_anchor_free(&an);
+}
+
+/* 切换字体：加载新字体（同族 Bold 自动配对）→ 替换并重排保位置 → 写 settings.txt。
+   返回 0 成功（含已是当前字体），-1 加载失败（保持原字体不变）。 */
+static int apply_font_face(App *a, int idx) {
+    if (idx < 0 || idx >= a->font_catalog.n) return -1;
+    FontEntry *e = &a->font_catalog.v[idx];
+    if (a->font_path && strcmp(e->path, a->font_path) == 0) return 0;
+    char *bold = font_bold_sibling(e->path);
+    Font *nf = font_load(e->path, bold);
+    free(bold);
+    if (!font_ready(nf)) {
+        font_free(nf);
+        return -1;
+    }
+    int has_reader = a->reader_index >= 0 && a->reader_index < a->items.n;
+    ReadAnchor an;
+    if (has_reader) read_anchor_capture(a, &an);
+    else memset(&an, 0, sizeof(an));
+    Font *old_font = a->font;
+    Font *old_owned = a->font_owned;
+    char *old_path = a->font_path;
+    char *old_name = a->font_name;
+    a->font = nf;
+    a->font_owned = nf;
+    a->font_path = xstrdup(e->path);
+    a->font_name = font_display_name(e->path, font_is_bundled(a, e->path));
+    ui_init(&a->ui, &a->canvas, nf);
+    if (has_reader) build_reader_pages(a, &a->items.v[a->reader_index], &a->rdoc);
+    if (has_reader && a->nrpages == 0) {
+        /* 极罕见：新字体排不出任何页，回滚到旧字体 */
+        a->font = old_font;
+        a->font_owned = old_owned;
+        a->font_path = old_path;
+        a->font_name = old_name;
+        ui_init(&a->ui, &a->canvas, old_font);
+        build_reader_pages(a, &a->items.v[a->reader_index], &a->rdoc);
+        font_free(nf);
+        read_anchor_free(&an);
+        return -1;
+    }
+    free(old_path);
+    free(old_name);
+    if (old_owned) font_free(old_owned);
+    if (has_reader) {
+        a->reader_page = read_anchor_page(a, &an);
+        read_anchor_free(&an);
+    }
+    save_settings(a);
+    return 0;
+}
+
+/* 首次打开「选择字体」时扫描各字体目录并缓存；NEWSREADER_FONT_DIRS 可追加目录（冒号分隔） */
+static void ensure_font_catalog(App *a) {
+    if (a->font_catalog_loaded) return;
+    font_catalog_scan(&a->font_catalog, a->font_dir, getenv("NEWSREADER_FONT_DIRS"));
+    a->font_catalog_loaded = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -555,6 +706,9 @@ static void offline_to_items(App *a) {
 
 static void open_feed(App *a, const Feed *feed, int from) {
     if (!feed) return;
+    /* 每次进入热榜/板块都先清掉旧列表与旧阅读状态，重新请求第一页最新资源 */
+    reset_list_cache(a);
+    reset_reader(a);
     modal_loading(a, "%s", feed->title ? feed->title : "正在加载…");
     app_render(a);
     Cursor c;
@@ -898,6 +1052,67 @@ static void app_dispatch(App *a, int action, int arg) {
             toast_set(a, "阅读字号 %d%%", a->font_pct);
             app_render(a);
             return;
+        case ACT_FONT_FACE_OPEN: {
+            if (a->screen != SCREEN_READER) {
+                app_render(a);
+                return;
+            }
+            if (!a->font_catalog_loaded) {
+                a->reader_panel = 0;
+                modal_loading(a, "正在扫描字体…");
+                app_render(a);
+                ensure_font_catalog(a);
+                modal_close(a);
+            }
+            a->reader_panel = 3;
+            a->fontface_page = 0;
+            a->need_full = 0;
+            app_render(a);
+            return;
+        }
+        case ACT_FONT_FACE_PREV:
+        case ACT_FONT_FACE_NEXT: {
+            int rows = a->fontface_rows > 0 ? a->fontface_rows : 9;
+            int n = a->font_catalog.n;
+            int pages = (n + rows - 1) / rows;
+            if (pages < 1) pages = 1;
+            int p = a->fontface_page;
+            if (action == ACT_FONT_FACE_PREV && p > 0) p--;
+            if (action == ACT_FONT_FACE_NEXT && p < pages - 1) p++;
+            if (p != a->fontface_page) {
+                a->fontface_page = p;
+                a->need_full = 0;
+            }
+            app_render(a);
+            return;
+        }
+        case ACT_FONT_FACE_PICK: {
+            if (arg < 0 || arg >= a->font_catalog.n) {
+                app_render(a);
+                return;
+            }
+            FontEntry *e = &a->font_catalog.v[arg];
+            if (a->font_path && strcmp(e->path, a->font_path) == 0) {
+                a->reader_panel = 0;
+                a->need_full = 0;
+                toast_set(a, "当前字体：%s", a->font_name ? a->font_name : e->name);
+                app_render(a);
+                return;
+            }
+            char *ename = xstrdup(e->name ? e->name : "");
+            a->reader_panel = 0;
+            modal_loading(a, "正在加载字体…");
+            app_render(a);
+            int rc = apply_font_face(a, arg);
+            modal_close(a);
+            if (rc == 0)
+                toast_set(a, "字体：%s", a->font_name ? a->font_name : ename);
+            else
+                modal_message(a, "字体加载失败：%s", ename);
+            free(ename);
+            app_render(a);
+            return;
+        }
         case ACT_MODAL_CLOSE:
             modal_close(a);
             app_render(a);
@@ -1246,19 +1461,57 @@ static void draw_dots_button(App *a) {
     add_hit(a, 492, 0, 92, 62, ACT_READER_MENU, 0);
 }
 
-/* 阅读页操作菜单（点击 ⋯ 呼出，锚定在右上角） */
+/* 右对齐单行文本，超宽时截断并补「…」（max_w_u 为设计单位） */
+static void a_text_right_ellipsis(App *a, int right_u, int baseline_u, const char *s, int px_u,
+                                  int max_w_u) {
+    Ui *ui = &a->ui;
+    if (!s) s = "";
+    if (ui_measure(ui, s, -1, px_u, 0) <= max_w_u) {
+        ui_text_right(ui, right_u, baseline_u, s, -1, px_u, 0, G_INK);
+        return;
+    }
+    int ell_w = ui_measure(ui, "…", -1, px_u, 0);
+    int budget = max_w_u - ell_w;
+    if (budget < 0) budget = 0;
+    char buf[256];
+    int n = 0;
+    size_t i = 0, len = strlen(s);
+    while (i < len) {
+        int cp = 0;
+        int used = utf8_decode(s + i, &cp);
+        if (used <= 0) break;
+        if (n + used + 4 >= (int)sizeof(buf)) break;
+        memcpy(buf + n, s + i, (size_t)used);
+        buf[n + used] = '\0';
+        if (ui_measure(ui, buf, -1, px_u, 0) > budget) {
+            buf[n] = '\0';
+            break;
+        }
+        n += used;
+        i += (size_t)used;
+    }
+    if (n == 0) {
+        ui_text_right(ui, right_u, baseline_u, "…", -1, px_u, 0, G_INK);
+        return;
+    }
+    memcpy(buf + n, "…", strlen("…") + 1);
+    ui_text_right(ui, right_u, baseline_u, buf, -1, px_u, 0, G_INK);
+}
+
+/* 阅读页操作菜单（点击 ⋯ 呼出，锚定在右上角）：上一篇 / 下一篇 / 保存离线 / 字体大小 / 字体 */
 static void draw_reader_menu(App *a) {
     Canvas *c = &a->canvas;
     Ui *ui = &a->ui;
     int x = 322, w = 250, y = 66, row_h = 58, pad = 6;
-    int h = pad * 2 + row_h * 4;
+    int h = pad * 2 + row_h * 5;
     canvas_round_rect(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)w),
                       ui_u(ui, (float)h), ui_u(ui, 14), G_PAPER);
     canvas_frame(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)w), ui_u(ui, (float)h),
                  G_INK);
-    static const char *labels[4] = {"上一篇", "下一篇", "保存离线", "字体大小"};
-    static const int actions[4] = {ACT_READER_PREV, ACT_READER_NEXT, ACT_SAVE, ACT_FONT_OPEN};
-    for (int i = 0; i < 4; i++) {
+    static const char *labels[5] = {"上一篇", "下一篇", "保存离线", "字体大小", "字体"};
+    static const int actions[5] = {ACT_READER_PREV, ACT_READER_NEXT, ACT_SAVE, ACT_FONT_OPEN,
+                                   ACT_FONT_FACE_OPEN};
+    for (int i = 0; i < 5; i++) {
         int ry = y + pad + i * row_h;
         if (i > 0)
             canvas_hline(c, ui_u(ui, (float)(x + 16)), ui_u(ui, (float)(x + w - 16)) - 1,
@@ -1271,6 +1524,9 @@ static void draw_reader_menu(App *a) {
             snprintf(cur, sizeof(cur), "%d%%", a->font_pct);
             ui_text_right(ui, x + w - 18, ry + 36, cur, -1, 17, 0, G_INK);
         }
+        if (i == 4)
+            a_text_right_ellipsis(a, x + w - 18, ry + 36,
+                                  a->font_name && *a->font_name ? a->font_name : "默认", 17, 128);
         add_hit(a, x, ry, w, row_h, actions[i], 0);
     }
 }
@@ -1326,9 +1582,95 @@ static void draw_font_picker(App *a) {
     }
 }
 
+/* 选择字体面板（整页浮层）：列出内置 + Kindle 系统字体库 + 字体文件夹里可用的中文字体，
+   每行显示字体名与来源，当前字体带浅底与「当前」标记；超过一页时底部翻页 */
+static void draw_fontface_picker(App *a) {
+    Canvas *c = &a->canvas;
+    Ui *ui = &a->ui;
+    int x = 24, w = 552;
+    int y = 68, h = app_hu(a) - y - 22;
+    if (h < 300) h = 300;
+    canvas_round_rect(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)w),
+                      ui_u(ui, (float)h), ui_u(ui, 16), G_PAPER);
+    canvas_frame(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)w), ui_u(ui, (float)h),
+                 G_INK);
+
+    a_text(a, x + 24, y + 42, "‹ 返回", 21, 0, G_INK);
+    add_hit(a, x, y, 130, 56, ACT_READER_PANEL_CLOSE, 0);
+    ui_text_center(ui, 300, y + 42, "选择字体", -1, 24, 1, G_INK);
+    canvas_hline(c, ui_u(ui, (float)(x + 18)), ui_u(ui, (float)(x + w - 18)) - 1,
+                 ui_u(ui, (float)(y + 58)), G_LINE);
+
+    int n = a->font_catalog.n;
+    int list_top = y + 66;
+    int pager_h = 56;
+    int avail = y + h - 10 - list_top - pager_h;
+    if (avail < 120) avail = 120;
+    int rows = avail / 62;
+    if (rows > 10) rows = 10;
+    if (rows < 4) rows = 4;
+    a->fontface_rows = rows;
+    int pages = (n + rows - 1) / rows;
+    if (pages < 1) pages = 1;
+    if (a->fontface_page >= pages) a->fontface_page = pages - 1;
+    if (a->fontface_page < 0) a->fontface_page = 0;
+    int row_h = avail / rows;
+    if (row_h > 78) row_h = 78;
+    int start = a->fontface_page * rows;
+
+    if (n == 0) {
+        ui_text_center(ui, 300, list_top + 80, "没有找到可用字体", -1, 22, 0, G_INK);
+    }
+    for (int k = 0; k < rows && start + k < n; k++) {
+        int idx = start + k;
+        FontEntry *e = &a->font_catalog.v[idx];
+        int ry = list_top + k * row_h;
+        int current = (a->font_path && strcmp(e->path, a->font_path) == 0);
+        if (current)
+            canvas_round_rect(c, ui_u(ui, (float)(x + 12)), ui_u(ui, (float)(ry + 2)),
+                              ui_u(ui, (float)(w - 24)), ui_u(ui, (float)(row_h - 4)),
+                              ui_u(ui, 10), G_CARD);
+        int mid = ry + row_h / 2;
+        int name_base = mid - 4;
+        int meta_base = mid + 19;
+        const char *base = strrchr(e->path, '/');
+        base = base ? base + 1 : e->path;
+        char meta[320];
+        snprintf(meta, sizeof(meta), "%s · %s", e->source ? e->source : "", base ? base : "");
+        ui_text_ellipsis(ui, x + 30, name_base, e->name ? e->name : "", 21, current ? 1 : 0, G_INK,
+                         w - 30 - 100);
+        ui_text_ellipsis(ui, x + 30, meta_base, meta, 13, 0, G_INK, w - 30 - 100);
+        if (current) {
+            int bw = 56, bh = 26;
+            int bx = x + w - 22 - bw, by = mid - bh / 2;
+            canvas_round_rect(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bw),
+                              ui_u(ui, (float)bh), ui_u(ui, 13), G_INK);
+            ui_text_center(ui, bx + bw / 2, by + 19, "当前", -1, 15, 1, 255);
+        }
+        add_hit(a, x + 8, ry + 1, w - 16, row_h - 2, ACT_FONT_FACE_PICK, idx);
+    }
+
+    /* 面板内底部翻页条（字体多于一页时） */
+    int py = y + h - pager_h;
+    canvas_hline(c, ui_u(ui, (float)(x + 18)), ui_u(ui, (float)(x + w - 18)) - 1,
+                 ui_u(ui, (float)py), G_LINE);
+    if (a->fontface_page > 0) {
+        a_text(a, x + 26, py + 38, "‹ 上一页", 21, 0, G_INK);
+        add_hit(a, x + 10, py, 170, pager_h, ACT_FONT_FACE_PREV, 0);
+    }
+    if (a->fontface_page + 1 < pages) {
+        ui_text_right(ui, x + w - 26, py + 38, "下一页 ›", -1, 21, 0, G_INK);
+        add_hit(a, x + w - 180, py, 170, pager_h, ACT_FONT_FACE_NEXT, 0);
+    }
+    char pg[64];
+    snprintf(pg, sizeof(pg), "%d / %d", a->fontface_page + 1, pages);
+    ui_text_center(ui, 300, py + 38, pg, -1, 20, 0, G_INK);
+}
+
 static void draw_reader_panel(App *a) {
     a->panel_hit_start = a->nhits;
     if (a->reader_panel == 2) draw_font_picker(a);
+    else if (a->reader_panel == 3) draw_fontface_picker(a);
     else draw_reader_menu(a);
 }
 
@@ -1467,20 +1809,28 @@ void app_init(App *a, int w, int h, Font *font, const char *home, FetchFn fetch,
     memset(a, 0, sizeof(*a));
     canvas_init(&a->canvas, w, h);
     a->font = font;
+    font_set_fallback(font); /* 自定义字体缺字时回退到传入的内置字体 */
     ui_init(&a->ui, &a->canvas, font);
     a->fetch = fetch;
     a->fetch_ctx = fetch_ctx;
     a->display = display;
     a->home = xstrdup(home ? home : ".");
+    /* 默认字体（main 传入的内置字体）与来源身份 */
+    const char *fp = font_regular_path(font);
+    a->font_path = xstrdup(fp ? fp : "");
+    a->font_dir = dir_name(a->font_path);
+    a->font_name = font_display_name(a->font_path, 1);
+    font_catalog_init(&a->font_catalog);
     a->screen = SCREEN_HOME;
     a->modal = 0;
     a->need_full = 1;
     a->reader_index = -1;
     a->panel_hit_start = -1;
-    load_settings(a);
     itemlist_init(&a->items);
     doc_init(&a->rdoc);
     offline_list_init(&a->offline);
+    load_settings(a); /* 可能换成 settings.txt 里保存的自定义字体（a->font_owned） */
+    ui_init(&a->ui, &a->canvas, a->font);
 }
 
 void app_free(App *a) {
@@ -1490,6 +1840,11 @@ void app_free(App *a) {
     free(a->hits);
     free(a->home);
     free(a->list_title);
+    free(a->font_path);
+    free(a->font_dir);
+    free(a->font_name);
+    if (a->font_owned) font_free(a->font_owned);
+    font_catalog_free(&a->font_catalog);
     itemlist_free(&a->items);
     doc_free(&a->rdoc);
     free_rpages(a);
@@ -1499,10 +1854,37 @@ void app_free(App *a) {
 }
 
 void app_start(App *a) {
+    /* 启动即干净状态：清空列表/阅读缓存，首次点进热榜、板块必定重新请求最新资源 */
+    reset_reader(a);
+    reset_list_cache(a);
+    a->reader_panel = 0;
+    a->offline_loaded = 0;
     app_reload_offline(a);
     a->screen = SCREEN_HOME;
     a->modal = 0;
+    free(a->modal_text);
+    a->modal_text = NULL;
     toast_clear(a);
+    a->need_full = 1;
+    app_render(a);
+}
+
+/* 待机唤醒：放弃休眠前的页面与缓存，回到书架并整屏（带闪 GC16）重绘，解决唤醒白屏 */
+void app_on_resume(App *a) {
+    if (!a) return;
+    reset_reader(a);
+    reset_list_cache(a);
+    free(a->modal_text);
+    a->modal_text = NULL;
+    a->modal = 0;
+    toast_clear(a);
+    a->channels_page = 0;
+    a->fontface_page = 0;
+    font_catalog_clear(&a->font_catalog);
+    a->font_catalog_loaded = 0;
+    a->offline_loaded = 0;
+    app_reload_offline(a);
+    a->screen = SCREEN_HOME;
     a->need_full = 1;
     app_render(a);
 }

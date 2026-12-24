@@ -1,8 +1,10 @@
 # 新闻 · Kindle 原生新闻阅读器
 
-> kindle-news-reader v1.0.0 —— 越狱 Kindle 上的纯 C 新闻客户端。不跑 KOReader、不跑 Android、不用 WebView，直接运行在 Kindle 的 Linux 用户态：自己写帧缓冲、自己排字分页、自己读触摸和按键，内置 HTTPS 与离线存储。
+> kindle-news-reader v1.1.0 —— 越狱 Kindle 上的纯 C 新闻客户端。不跑 KOReader、不跑 Android、不用 WebView，直接运行在 Kindle 的 Linux 用户态：自己写帧缓冲、自己排字分页、自己读触摸和按键，内置 HTTPS 与离线存储。
 
 把腾讯新闻、今日头条的**热榜、板块（共 51 个）与正文**搬进 Kindle 墨水屏，交互节奏参照微信读书 Kindle 版：**书架 → 板块 → 目录 → 阅读页**，点按、左右滑、物理翻页键都能用。
+
+v1.1.0 新增：**字体选择**（内置思源黑体 + Kindle 系统字体库 + 字体文件夹，可切换、记住、缺字自动回退）、**刷新机制**（每次进热榜/板块都重新请求、启动即清空旧列表）、**待机唤醒**（唤醒后回到书架并整屏刷新，不再白屏）。
 
 <p align="center">
   <img src="docs/screenshots/home.png" width="215" alt="书架">
@@ -12,10 +14,10 @@
 <p align="center">
   <img src="docs/screenshots/reader_menu.png" width="215" alt="阅读菜单">
   <img src="docs/screenshots/font_picker.png" width="215" alt="选择字号">
-  <img src="docs/screenshots/channels.png" width="215" alt="板块">
+  <img src="docs/screenshots/fontface.png" width="215" alt="选择字体">
 </p>
 
-<p align="center"><sub>书架 · 目录（每页 10 条）· 阅读页（纯黑正文 + 页脚页码）· ⋯ 菜单 · 选择字号（60%–150%）· 板块（腾讯 26 + 头条 25）</sub></p>
+<p align="center"><sub>书架 · 目录（每页 10 条）· 阅读页（纯黑正文 + 页脚页码）· ⋯ 菜单（含「字体」）· 选择字号（60%–150%）· 选择字体（内置 / 字体文件夹 / Kindle 系统）</sub></p>
 
 ## 功能
 
@@ -25,8 +27,16 @@
   - 今日头条 25 个：热点、财经、科技、体育、娱乐、军事、国际、健康、教育、历史、美食、旅游、育儿、游戏、美文、房产、三农、养生、媒体、股票、健身、星座、法律、时尚、家居。
 - **目录**：每条显示 `序号 + 标题（单行省略）+ 来源 · 时间 · 热度`（微头条/话题带标记），**每页固定 10 条**，行高按屏幕高度均分；底部 `‹ 上一页 · 页码 · 下一页 ›`，还有下一页时末尾有「加载更多…」行。头条频道是文章/微头条混合流，整页无新内容时自动续翻去重。
 - **阅读页**：标题 → 来源/时间/热度/讨论/阅读 → 分隔线 → 导读 → 段落（中文避头尾折行、英文按词折行）；顶栏只有 `‹ 目录` 和右上 `⋯`，**页码居中放在页脚**（`1 / 27`），正文排版自动为其留白。
-- **阅读菜单（右上 `⋯`）**：上一篇 · 下一篇 · 保存离线 · 字体大小（右侧显示当前百分比，已保存时显示「已保存」）；点菜单外或返回键关闭。
+- **阅读菜单（右上 `⋯`）**：上一篇 · 下一篇 · 保存离线 · 字体大小（右侧显示当前百分比，已保存时显示「已保存」）· 字体（右侧显示当前字体名，如「思源黑体」）；点菜单外或返回键关闭。
 - **选择字号**：整页面板列出 **60% / 70% / … / 150% 共 10 档**，右侧用该档实际 px 渲染示例「新闻正文 Aa 123」，当前档带浅底和「当前」徽标。选中立即应用并重排、尽量停在你正在读的那一行（整行匹配 → 前 3 字 → 按比例）；`‹ 返回` 取消。设置写入 `data/settings.txt`，重启保持。
+- **选择字体（v1.1）**：`⋯` → 字体 → 整页面板分页列出可用字体，每项显示**显示名**（去扩展名与 Regular/Bold/Medium 等后缀）和**来源 · 文件名**，当前项带「当前」徽标。扫描顺序：
+  1. **内置**：随包的思源黑体（Noto Sans SC Regular/Bold）。
+  2. **字体文件夹**：`/mnt/us/newsreader/fonts`、`/mnt/us/fonts`、`/mnt/us/koreader/fonts`、`/var/local/fonts`（以及 `NEWSREADER_FONT_DIRS` 追加的目录），最多递归 3 层。
+  3. **Kindle 系统**：`/usr/java/lib/fonts`、`/usr/share/fonts`、`/usr/local/fonts`、`/opt/amazon/ebook/fonts`。
+
+  收录 `.ttf/.otf/.ttc`（TTC 取第 0 个字体），自动跳过文件名带 bold/italic/oblique 的变体与损坏文件，并校验含中文字形「新」；同目录下同族 Regular + Bold 自动配对为常规/粗体，没有 Bold 时用 Regular 模拟。点选后立即加载、重排并保位（与改字号共用同一套锚点），写入 `data/settings.txt`（`reader_font` + 非内置时 `reader_font_path`），重启自动恢复；文件丢失或加载失败则回退内置字体。**缺字回退**：所选字体缺某个字（如 `‹`）时，该字自动用内置思源黑体渲染，不会出现方框。
+- **刷新机制（v1.1）**：每次进入「热榜」或任一「板块」都会清空旧列表并重新请求第一页（不显示上次的缓存）；应用启动、从待机唤醒时同样清空内存中的列表与阅读状态，离线文章保留不变。
+- **待机唤醒（v1.1）**：主循环用 `CLOCK_BOOTTIME` 与 `CLOCK_MONOTONIC` 的差值识别设备休眠（差值 > 2 秒视为待机唤醒）；唤醒后丢弃当前界面与阅读位置、回到书架并整屏带闪刷新（`GC16 -f`），解决唤醒后白屏。
 - **纯黑文字**：墨水屏上所有文字统一纯黑（灰度 0），仅卡片底色（245）、选中底色与分隔线（200）保留浅灰层次。
 - **翻页**：点正文 / 左滑 / 物理右方向键翻下一页；到本文末页自动进入下一篇（列表末尾且还有更多时自动加载下一页）。右滑 / 物理左方向键回翻，第 1 页再往前切换上一篇。
 - **离线保存**：菜单点「保存离线」→ 写入 `data/offline/<来源_编号>.html`（自包含样式，电脑/KOReader 也能看）、同名 `.txt`（本应用重开用）和 `index.tsv`，之后在书架「离线文章」里离线阅读、连续翻篇。
@@ -41,6 +51,9 @@
 | 阅读翻页 | 点正文 / 左滑翻下一页，右滑回上一页；或 `⋯` → 上一篇 / 下一篇；或物理左/右键 |
 | 打开阅读菜单 | 阅读页右上角 `⋯`；点菜单外或返回键关闭 |
 | 选择字号 | `⋯` → 字体大小 → 点 60%–150% 任一档；`‹ 返回` 取消 |
+| 选择字体 | `⋯` → 字体 → 点任一项立即应用并返回阅读页；底部「上一页 / 下一页」翻页，`‹ 返回` 取消 |
+| 刷新列表 | 重新进入热榜 / 板块即自动重新请求 |
+| 待机唤醒 | 无需操作：自动回到书架并整屏刷新 |
 | 返回上一层 | 左上 `‹ 目录` / `‹ 书架`，或物理返回键；在书架按返回键退出 |
 | 关闭加载/错误弹层 | 点任意处或 OK/返回键 |
 
@@ -57,11 +70,11 @@
 - **直写 `/dev/fb0`**：mmap 帧缓冲，支持 8bpp 灰度以及 16/32bpp。
 - **墨屏刷新走 FBInk CLI**：换屏（整屏重绘）用 `GC16 + -f` 闪刷；翻页用**无闪 `GC16`**，每 10 次翻页插一次带 `-f` 的 `GC16` 清残影（PW4 真机上 `DU` 整屏 `-s` 不会更新画面，所以不用）。
 - **零运行时依赖**：静态 ARM 可执行文件（仅 libc/libm）+ 随包字体；内置 mbedtls 3.6.2 HTTPS 客户端与 Mozilla CA 根证书，设备没有 `curl` 也能联网。
-- **预分页**：打开文章时一次性切页（标题/元信息/分隔线/导读/段落 → `RPage` 数组），翻页零重排、零网络；改字号才重排一次并保留阅读位置。
+- **预分页**：打开文章时一次性切页（标题/元信息/分隔线/导读/段落 → `RPage` 数组），翻页零重排、零网络；改字号或换字体才重排一次并保留阅读位置。
 
 ## 安装（预编译包）
 
-下载 [Releases](https://github.com/koukanana/kindle-news-reader/releases) 里最新的 `newsreader-kindle-v1.0.0.zip` 并解压，得到：
+下载 [Releases](https://github.com/koukanana/kindle-news-reader/releases) 里最新的 `newsreader-kindle-v1.1.0.zip` 并解压，得到：
 
 ```
 newsreader/                → 拷到 Kindle 根目录 /mnt/us/newsreader/
@@ -92,6 +105,7 @@ tail -f /mnt/us/newsreader/data/run.log   # 日志：屏幕规格、fbink 路径
 |---|---|
 | `NEWSREADER_HOME` | 数据目录（默认应用目录下 `data`；离线文章在 `$HOME/offline/`） |
 | `NEWSREADER_FONTS` | 字体目录（默认 `<应用目录>/fonts/noto`） |
+| `NEWSREADER_FONT_DIRS` | 额外扫描的字体文件夹（冒号分隔），追加在默认的字体文件夹列表之前；供测试或自定义目录用 |
 | `NEWSREADER_APPDIR` | 应用根目录（默认由可执行文件路径推断） |
 | `NEWSREADER_FB_DEV` | 帧缓冲设备（默认 `/dev/fb0`） |
 | `NEWSREADER_FBINK` | `fbink` 可执行文件路径（默认自动查找） |
@@ -144,20 +158,22 @@ sh scripts/deploy_usb.sh                 # 默认 /Volumes/Kindle（macOS），�
 无需 Kindle，直接在本机跑：
 
 ```sh
-make test          # test_core（185 条断言）+ preview（112 条断言，输出 60 帧 800×1200 PNG 到 preview/）
+make test          # test_core（205 条断言）+ preview（169 条断言，输出 74 帧 800×1200 PNG 到 preview/）
 make test-san      # 同上，开启 AddressSanitizer + UBSan
 make preview       # 只重新生成预览截图
 make live-check    # 联网冒烟：用内置 HTTPS 客户端走真实接口（腾讯热榜/频道/正文、头条热榜/频道/正文/微头条/话题）
 make syntax-check  # 用 tests/stub 里的最小 Linux 头文件桩检查平台层 fb.c / input.c / main.c
 ```
 
-`tests/preview.c` 用夹具假网络（按 URL/请求体路由到 `tests/fixtures/`）驱动真实状态机：书架 → 腾讯热榜（目录每页 10 条、第 10 条可点开）→ 阅读 → `⋯` 菜单开/关/点外关闭/返回键关闭 → 选字号 80%/60%/150%/100% 与重排保位置、取消不改字号、`settings.txt` 落盘与重启读取 → 菜单上一篇/下一篇与点按、滑动翻页 → 保存离线 → 离线重开 → 腾讯板块翻 3 页并点开「历史」→ 头条板块翻 3 页 → 头条财经 → 加载更多 / 滑动翻页 → 微头条 → 头条热榜话题聚合 → 断网错误弹层 → 返回键退出。
+`tests/preview.c` 用夹具假网络（按 URL/请求体路由到 `tests/fixtures/`）驱动真实状态机：书架 → 腾讯热榜（目录每页 10 条、第 10 条可点开）→ 阅读 → `⋯` 菜单开/关/点外关闭/返回键关闭 → 选字号 80%/60%/150%/100% 与重排保位置、取消不改字号、`settings.txt` 落盘与重启读取 → **选择字体面板**（分页 10 条/页、内置项、跳过 Bold 变体、翻页、切到 SampleSong 并保位、`reader_font_path` 落盘、切回内置、重启恢复、字体丢失回退）→ **重进热榜/板块重新请求并显示新内容** → 菜单上一篇/下一篇与点按、滑动翻页 → 保存离线 → 离线重开 → 腾讯板块翻 3 页并点开「历史」→ 头条板块翻 3 页 → 头条财经 → 加载更多 / 滑动翻页 → 微头条 → 头条热榜话题聚合 → **待机唤醒回书架并整屏刷新** → 断网错误弹层 → 返回键退出。
 
-当前状态：`test_core 185 passed, 0 failed`；`preview 112 passed, 0 failed`；ASan/UBSan 无报错无泄漏。
+当前状态：`test_core 205 passed, 0 failed`；`preview 169 passed, 0 failed`（74 帧）；ASan/UBSan 无报错无泄漏。
 
 ## 已知限制
 
-- **真机验证范围**：在 **Kindle PaperWhite 4**（1072×1448、8bpp 灰度帧缓冲、FBInk 来自 `/mnt/us/koreader/fbink`、触摸 `cyttsp4_mt` / `event1`）上验证了书架、热榜/板块目录、正文与翻页、51 个板块、离线保存/重开、纯黑界面、选择字号、`⋯` 菜单与页脚页码。其它机型/固件（尤其是 16/32bpp 帧缓冲、硬浮点新固件）未逐一验证；触摸轴方向不一致时可用上表环境变量调整。
+- **真机验证范围**：在 **Kindle PaperWhite 4**（1072×1448、8bpp 灰度帧缓冲、FBInk 来自 `/mnt/us/koreader/fbink`、触摸 `cyttsp4_mt` / `event1`）上验证了书架、热榜/板块目录、正文与翻页、51 个板块、离线保存/重开、纯黑界面、选择字号、`⋯` 菜单与页脚页码；v1.1 的选择字体、重进刷新与待机唤醒已通过宿主机全流程回放与渲染验证，真机行为（尤其各机型字体目录与唤醒时序）需实测确认。其它机型/固件（尤其是 16/32bpp 帧缓冲、硬浮点新固件）未逐一验证；触摸轴方向不一致时可用上表环境变量调整。
+- **字体选择**：Kindle 系统字体目录因固件而异，找不到时可把 `.ttf/.otf/.ttc` 放到 `/mnt/us/newsreader/fonts/`（或 `/mnt/us/fonts/`、`/mnt/us/koreader/fonts/`）；TTC 只取第 0 个字体；单个字体文件上限 48 MB；字体面板最多列 80 项，按文件名排序。
+- **待机唤醒检测**：依赖内核对 `CLOCK_BOOTTIME` 的支持；若设备不支持（日志打印「BOOTTIME 不可用」），唤醒逻辑跳过、按普通唤醒处理。
 - **刷新依赖 FBInk**：没有 FBInk 时程序会写帧缓冲但屏幕不会及时刷新（日志有 `fbink 刷新失败`）。
 - **接口是网页公开请求**：非官方开放 API，随时可能变更、限流或返回验证页；解析失败时会提示原因。仅供个人学习与阅读，请低频使用并遵守各平台条款。
 - **字体体积**：`fonts/noto` 两份 OTF 合计约 16.8 MB；空间紧张时可只保留 Regular（粗体会回退到 Regular）。
@@ -188,12 +204,12 @@ make syntax-check  # 用 tests/stub 里的最小 Linux 头文件桩检查平台�
 ├── Makefile                  # 宿主机测试 / zig 交叉编译 / 打包
 ├── scripts/                  # build_kindle.sh（GCC 路线）、deploy_usb.sh（一键部署 USB）
 ├── src/
-│   ├── main.c                # 入口：字体目录、帧缓冲、输入、事件循环
+│   ├── main.c                # 入口：字体目录、帧缓冲、输入、事件循环与待机唤醒检测
 │   ├── fb.c / fb.h           # /dev/fb0 写入 + FBInk CLI 刷新
 │   ├── input.c / input.h     # evdev 触摸与实体按键
-│   ├── app.c / app.h         # 状态机、取数流程、分页排版、界面渲染与浮层
+│   ├── app.c / app.h         # 状态机、取数流程、分页排版、字体/字号面板、界面渲染与浮层
 │   ├── canvas.c / .h         # 8 位灰度画布、圆角矩形、PNG 导出（测试用）
-│   ├── font.c / .h           # stb_truetype 光栅化 OTF + 字形缓存
+│   ├── font.c / .h           # stb_truetype 光栅化 OTF/TTC + 字形缓存 + 字体目录扫描（内置/字体文件夹/系统）与 Bold 配对 + 缺字回退
 │   ├── ui.c / .h             # 600×800 设计单位绘制、中文折行、省略号
 │   ├── sources.c / .h        # 接口请求构造与列表解析（Feed 表、Cursor、板块清单）
 │   ├── text.c / .h           # HTML 清洗、正文/微头条/话题解析、元信息行
@@ -208,8 +224,8 @@ make syntax-check  # 用 tests/stub 里的最小 Linux 头文件桩检查平台�
 │   └── cacert.pem            # Mozilla CA 证书包
 ├── fonts/noto/               # Noto Sans SC Regular/Bold OTF（SIL OFL 1.1）
 ├── tests/
-│   ├── test_core.c           # 185 条解析/存储/工具/板块表断言
-│   ├── preview.c             # 假网络驱动全流程，112 条断言 + 60 帧 PNG
+│   ├── test_core.c           # 205 条解析/存储/工具/板块表/字体目录断言
+│   ├── preview.c             # 假网络驱动全流程，169 条断言 + 74 帧 PNG
 │   ├── fixtures/             # 公开接口响应样本
 │   └── stub/linux/           # 宿主机语法检查用的最小 Linux 头文件桩
 ├── tools/

@@ -5,6 +5,7 @@
 #include "app.h"
 #include "util.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,11 @@ typedef struct {
     const char *fixtures;
     int fail_all;
     int requests;
+    int n_qqrank;   /* 腾讯热榜请求次数 */
+    int n_qqch;     /* 腾讯板块（getHotModuleList / getPCList）请求次数 */
+    int n_tthot;    /* 头条热榜请求次数 */
+    int n_ttch;     /* 头条频道请求次数 */
+    int qq_rank_fresh; /* 非 0 时腾讯热榜夹具返回“刷新后”的新标题，用于验证重新请求 */
 } FakeCtx;
 
 typedef struct {
@@ -27,6 +33,8 @@ typedef struct {
     int frames;
     int capture;
     const char *label;
+    int last_full;   /* 最近一帧是否整屏刷新 */
+    int full_frames; /* 整屏刷新次数 */
 } PreviewCtx;
 
 static int g_pass = 0, g_fail = 0;
@@ -47,6 +55,22 @@ static char *slurp(const char *dir, const char *name, size_t *len) {
     return read_file(path, len);
 }
 
+/* 把 src 中首次出现的 from 替换为 to（malloc），用于模拟刷新后的新热榜内容 */
+static char *replace_once(const char *src, const char *from, const char *to, size_t *out_len) {
+    const char *p = strstr(src, from);
+    if (!p) {
+        *out_len = strlen(src);
+        return xstrdup(src);
+    }
+    Buf b;
+    buf_init(&b);
+    buf_putn(&b, src, (size_t)(p - src));
+    buf_puts(&b, to);
+    buf_puts(&b, p + strlen(from));
+    *out_len = b.len;
+    return buf_detach(&b);
+}
+
 static int fake_fetch(void *vctx, const HttpRequest *req, FetchResp *resp) {
     FakeCtx *ctx = (FakeCtx *)vctx;
     memset(resp, 0, sizeof(*resp));
@@ -57,16 +81,20 @@ static int fake_fetch(void *vctx, const HttpRequest *req, FetchResp *resp) {
     }
     const char *name = NULL;
     if (strstr(req->url, "r.inews.qq.com/gw/event/hot_ranking_list")) {
+        ctx->n_qqrank++;
         name = "qq_rank.json";
     } else if (strstr(req->url, "i.news.qq.com/web_feed/getHotModuleList") ||
                strstr(req->url, "i.news.qq.com/web_feed/getPCList")) {
+        ctx->n_qqch++;
         int page = 1;
         const char *fp = strstr(req->body, "\"flush_num\":");
         if (fp) page = atoi(fp + 12);
         name = page > 1 ? "qq_channel_tech_p2.json" : "qq_channel_tech.json";
     } else if (strstr(req->url, "www.toutiao.com/hot-event/hot-board")) {
+        ctx->n_tthot++;
         name = "tt_hot.json";
     } else if (strstr(req->url, "i.snssdk.com/api/news/feed/v88")) {
+        ctx->n_ttch++;
         name = strstr(req->url, "max_behot_time") ? "tt_channel_finance_p2.json"
                                                  : "tt_channel_finance.json";
     } else if (strstr(req->url, "view.inews.qq.com/k/20261224A04ZSD00")) {
@@ -90,6 +118,12 @@ static int fake_fetch(void *vctx, const HttpRequest *req, FetchResp *resp) {
         resp->error = xstrdup("夹具读取失败");
         return -1;
     }
+    if (strcmp(name, "qq_rank.json") == 0 && ctx->qq_rank_fresh) {
+        char *fresh = replace_once(data, "这一年，世界这样读懂中国式现代化",
+                                   "刷新验证：重新请求后的最新热榜标题", &len);
+        free(data);
+        data = fresh;
+    }
     resp->status = 200;
     resp->body = data;
     resp->len = len;
@@ -98,6 +132,8 @@ static int fake_fetch(void *vctx, const HttpRequest *req, FetchResp *resp) {
 
 static void present_hook(void *vctx, Canvas *c, int full) {
     PreviewCtx *pc = (PreviewCtx *)vctx;
+    pc->last_full = full;
+    if (full) pc->full_frames++;
     if (!pc->capture) return;
     pc->frames++;
     char path[1024];
@@ -162,8 +198,68 @@ static int preset_index(int pct) { return (pct - 60) / 10; }
 /* 阅读页菜单：行心 y（设计单位） */
 static float menu_row_cy(int i) { return (float)(66 + 6 + i * 58 + 29); }
 #define MENU_FONT_ROW_X 470.0f
+#define MENU_FONTFACE_ROW_X 470.0f
 #define DOTS_X 540.0f
 #define DOTS_Y 31.0f
+
+/* 选择字体面板布局（与 app.c draw_fontface_picker 一致，用于定位点击坐标） */
+static int fontface_rows_of(const App *a) {
+    int hu = app_hu_of(a);
+    int y = 68, h = hu - y - 22;
+    if (h < 300) h = 300;
+    int list_top = y + 66;
+    int pager_h = 56;
+    int avail = y + h - 10 - list_top - pager_h;
+    if (avail < 120) avail = 120;
+    int rows = avail / 62;
+    if (rows > 10) rows = 10;
+    if (rows < 4) rows = 4;
+    return rows;
+}
+
+static float fontface_row_cy(const App *a, int k) {
+    int hu = app_hu_of(a);
+    int y = 68, h = hu - y - 22;
+    if (h < 300) h = 300;
+    int list_top = y + 66;
+    int pager_h = 56;
+    int avail = y + h - 10 - list_top - pager_h;
+    if (avail < 120) avail = 120;
+    int rows = fontface_rows_of(a);
+    int row_h = avail / rows;
+    if (row_h > 78) row_h = 78;
+    return (float)(list_top + k * row_h) + (float)row_h / 2.0f;
+}
+
+static float fontface_pager_cy(const App *a) {
+    int hu = app_hu_of(a);
+    int y = 68, h = hu - y - 22;
+    if (h < 300) h = 300;
+    return (float)(y + h - 56 + 28);
+}
+
+static int catalog_find(const App *a, const char *needle) {
+    for (int i = 0; i < a->font_catalog.n; i++) {
+        if (a->font_catalog.v[i].name && strstr(a->font_catalog.v[i].name, needle)) return i;
+    }
+    return -1;
+}
+
+static int settings_line_count(const char *home, const char *needle) {
+    char p[1024];
+    size_t sl = 0;
+    snprintf(p, sizeof(p), "%s/settings.txt", home);
+    char *s = read_file(p, &sl);
+    int n = 0;
+    if (s) {
+        char *save = s;
+        for (char *line = strtok(save, "\n"); line; line = strtok(NULL, "\n")) {
+            if (strstr(line, needle)) n++;
+        }
+    }
+    free(s);
+    return n;
+}
 
 /* 取当前正文（非粗体）字号；找不到返回 0 */
 static int body_px(const App *a) {
@@ -205,12 +301,6 @@ static int open_reader_menu(App *a, PreviewCtx *pc) {
     return a->reader_panel;
 }
 
-static int open_font_picker(App *a, PreviewCtx *pc) {
-    tap_u(a, pc, "reader_menu", DOTS_X, DOTS_Y);
-    tap_u(a, pc, "reader_font_picker", MENU_FONT_ROW_X, menu_row_cy(3));
-    return a->reader_panel;
-}
-
 static int settings_has(const char *home, const char *needle) {
     char p[1024];
     size_t sl = 0;
@@ -239,6 +329,30 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* 测试用字体文件夹（NEWSREADER_FONT_DIRS）：SampleSong（Regular/Bold 同族配对）、
+     * SampleFont1..9（用于字体列表翻页）；macOS 上有冬青黑体则一并软链，截图更真实 */
+    {
+        char fdir[1200], absreg[PATH_MAX], absbold[PATH_MAX], dst[1400], src[PATH_MAX];
+        snprintf(fdir, sizeof(fdir), "%s/userfonts", home);
+        mkdir_p(fdir);
+        if (realpath(reg, absreg) && realpath(bold, absbold)) {
+            snprintf(dst, sizeof(dst), "%s/SampleSong-Regular.otf", fdir);
+            if (symlink(absreg, dst) != 0) { /* 已存在则忽略 */ }
+            snprintf(dst, sizeof(dst), "%s/SampleSong-Bold.otf", fdir);
+            if (symlink(absbold, dst) != 0) { }
+            for (int i = 1; i <= 9; i++) {
+                snprintf(dst, sizeof(dst), "%s/SampleFont%d-Regular.otf", fdir, i);
+                if (symlink(absreg, dst) != 0) { }
+            }
+        }
+        if (access("/System/Library/Fonts/Hiragino Sans GB.ttc", R_OK) == 0) {
+            snprintf(dst, sizeof(dst), "%s/Hiragino Sans GB.ttc", fdir);
+            if (symlink("/System/Library/Fonts/Hiragino Sans GB.ttc", dst) != 0) { }
+        }
+        (void)src;
+        setenv("NEWSREADER_FONT_DIRS", fdir, 1);
+    }
+
     FakeCtx fake;
     memset(&fake, 0, sizeof(fake));
     fake.fixtures = fixtures;
@@ -258,10 +372,15 @@ int main(int argc, char **argv) {
     CHECK(app.screen == SCREEN_HOME, "启动进入书架");
     CHECK(app.offline.n == 0, "初始无离线文章");
     CHECK(pc.frames == 1, "启动渲染一帧");
+    CHECK(app.items.n == 0 && app.list_title == NULL && app.feed == NULL,
+          "启动时列表缓存为空（进入热榜/板块必重新请求）");
+    CHECK(fake.requests == 0, "启动不预取网络，进入热榜/板块时请求");
+    CHECK(app.font_name && strcmp(app.font_name, "思源黑体") == 0, "默认字体为内置思源黑体");
 
     /* 1. 腾讯新闻热榜 -> 目录（每页 10 条）-> 第 10 条 -> 返回 -> 第一篇 */
     tap_u(&app, &pc, "list_qq_hot", 300, 198);
     CHECK(app.screen == SCREEN_LIST, "热榜进入目录");
+    CHECK(fake.n_qqrank == 1 && fake.n_qqch == 0, "进入腾讯热榜发起 1 次热榜请求");
     CHECK(app.items.n == 50, "热榜 50 条");
     CHECK(app.has_more == 0, "热榜无更多");
     CHECK(app.list_title && strcmp(app.list_title, "腾讯新闻 · 热榜") == 0, "目录标题");
@@ -362,6 +481,76 @@ int main(int argc, char **argv) {
         CHECK(settings_has(home, "reader_font=100"), "字号 100% 写入 settings.txt");
     }
 
+    /* 2b. 字体选择：⋯ → 字体 → 扫描内置 + 字体文件夹 → 翻页 → 切换字体并持久化 */
+    {
+        int pages_before_font = app.nrpages;
+        pc.capture = 0;
+        CHECK(open_reader_menu(&app, &pc) == 1, "打开菜单准备选字体");
+        tap_u(&app, &pc, "reader_fontface_menu", MENU_FONTFACE_ROW_X, menu_row_cy(4));
+        CHECK(app.reader_panel == 3, "菜单「字体」进入选择字体面板");
+        CHECK(app.font_catalog.n >= 11, "字体列表含内置与字体文件夹字体");
+        CHECK(app.fontface_rows == 10, "预览屏选择字体每页 10 行");
+        int builtin_idx = catalog_find(&app, "思源黑体");
+        int ss_idx = catalog_find(&app, "SampleSong");
+        CHECK(builtin_idx == 0, "内置思源黑体排在字体列表第一位");
+        CHECK(ss_idx >= 0, "字体列表含字体文件夹里的 SampleSong");
+        int bold_listed = 0, src_folder = 0, src_builtin = 0;
+        for (int i = 0; i < app.font_catalog.n; i++) {
+            FontEntry *e = &app.font_catalog.v[i];
+            if (strstr(e->path, "SampleSong-Bold") || strstr(e->name, "Bold")) bold_listed++;
+            if (strcmp(e->source, "字体文件夹") == 0) src_folder++;
+            if (strcmp(e->source, "内置") == 0) src_builtin++;
+        }
+        CHECK(bold_listed == 0, "Bold 变体不单独列在字体列表中");
+        CHECK(src_builtin == 1 && src_folder >= 10, "字体来源标记为 内置 / 字体文件夹");
+        int pages = (app.font_catalog.n + app.fontface_rows - 1) / app.fontface_rows;
+        CHECK(pages >= 2 && ss_idx >= app.fontface_rows, "SampleSong 位于第 2 页（验证翻页）");
+        pc.capture = 1;
+        pc.label = "fontface_panel";
+        app_render(&app);
+        /* 下一页 / 上一页 */
+        pc.label = "fontface_page2";
+        tap_u(&app, &pc, "fontface_next", 470, fontface_pager_cy(&app));
+        CHECK(app.fontface_page == 1, "字体列表翻到第 2 页");
+        pc.capture = 0;
+        tap_u(&app, &pc, "fontface_prev", 90, fontface_pager_cy(&app));
+        CHECK(app.fontface_page == 0, "字体列表翻回第 1 页");
+        tap_u(&app, &pc, "fontface_next_again", 470, fontface_pager_cy(&app));
+        CHECK(app.fontface_page == 1, "再次翻到第 2 页准备选择 SampleSong");
+        int row = ss_idx - app.fontface_page * app.fontface_rows;
+        CHECK(row >= 0 && row < app.fontface_rows, "SampleSong 在本页行范围内");
+        tap_u(&app, &pc, "reader_font_SampleSong", 300, fontface_row_cy(&app, row));
+        CHECK(app.reader_panel == 0 && app.screen == SCREEN_READER, "选字体后回到阅读页");
+        CHECK(app.font_path && strstr(app.font_path, "SampleSong-Regular.otf") != NULL,
+              "当前字体切换为 SampleSong-Regular");
+        CHECK(app.font_name && strcmp(app.font_name, "SampleSong") == 0, "字体显示名去掉 -Regular 后缀");
+        CHECK(app.font_owned && app.font == app.font_owned, "新字体由 App 加载并持有");
+        CHECK(app.nrpages >= 1 && app.reader_page >= 0 && app.reader_page < app.nrpages &&
+                  text_fits_footer(&app),
+              "换字体后重新分页且页码有效、不压页脚");
+        CHECK(settings_line_count(home, "reader_font_path=") == 1 &&
+                  settings_has(home, "SampleSong-Regular.otf"),
+              "字体路径写入 settings.txt（仅一行）");
+        CHECK(app.font_pct == 100 && settings_has(home, "reader_font=100"), "换字体不影响字号设置");
+        pc.capture = 1;
+        pc.label = "reader_font_SampleSong";
+        app_render(&app);
+        /* 再切回内置思源黑体：字体路径从 settings.txt 移除、页数还原 */
+        pc.capture = 0;
+        open_reader_menu(&app, &pc);
+        tap_u(&app, &pc, "reader_fontface_again", MENU_FONTFACE_ROW_X, menu_row_cy(4));
+        CHECK(app.reader_panel == 3 && app.fontface_page == 0, "再次打开选择字体从第 1 页开始（列表已缓存）");
+        pc.capture = 1;
+        tap_u(&app, &pc, "reader_font_builtin", 300, fontface_row_cy(&app, builtin_idx));
+        CHECK(app.reader_panel == 0 && app.font_name && strcmp(app.font_name, "思源黑体") == 0,
+              "切回内置思源黑体");
+        CHECK(app.font_path && strstr(app.font_path, "NotoSansSC-Regular.otf") != NULL,
+              "当前字体文件回到内置 NotoSansSC-Regular.otf");
+        CHECK(settings_line_count(home, "reader_font_path=") == 0, "切回内置字体后 settings.txt 不再记录字体路径");
+        CHECK(app.nrpages == pages_before_font && app.reader_page == 0, "切回内置字体后页数还原");
+        CHECK(app.font_pct == 100, "字体切换不改变字号");
+    }
+
     /* 3. 菜单翻页（上一篇/下一篇）与正文点按、滑动翻页 */
     if (app.nrpages > 1) {
         pc.capture = 0;
@@ -425,6 +614,26 @@ int main(int argc, char **argv) {
     CHECK(app.screen == SCREEN_LIST && app.list_offline == 1 && app.items.n == 1, "离线列表");
     tap_u(&app, &pc, "home_after_offline", 80, 30);
     CHECK(app.screen == SCREEN_HOME, "离线列表返回书架");
+
+    /* 5b. 刷新机制：从书架重新点进热榜必须重新请求第一页，显示最新内容 */
+    {
+        int before_rank = fake.n_qqrank;
+        int before_req = fake.requests;
+        fake.qq_rank_fresh = 1;
+        pc.capture = 1;
+        tap_u(&app, &pc, "refresh_list_qq_hot", 300, 198);
+        CHECK(app.screen == SCREEN_LIST && app.list_title &&
+                  strcmp(app.list_title, "腾讯新闻 · 热榜") == 0,
+              "重新点进腾讯热榜进入目录");
+        CHECK(fake.n_qqrank == before_rank + 1 && fake.requests > before_req,
+              "重新进入热榜重新发起请求");
+        CHECK(app.list_page == 0 && app.items.n == 50, "重新进入从第 1 页重新加载 50 条");
+        CHECK(app.items.n > 0 && app.items.v[0].title && strstr(app.items.v[0].title, "刷新验证") != NULL,
+              "目录显示本次请求到的最新标题");
+        fake.qq_rank_fresh = 0;
+        tap_u(&app, &pc, "home_after_refresh", 80, 30);
+        CHECK(app.screen == SCREEN_HOME, "刷新测试后返回书架");
+    }
 
     /* 6. 板块页：腾讯 26 个板块（3 页）、头条 25 个板块（3 页），全部可翻到 */
     tap_u(&app, &pc, "channels_qq", 300, 302);
@@ -547,6 +756,29 @@ int main(int argc, char **argv) {
     if (app.screen == SCREEN_LIST) tap_u(&app, &pc, "home_after_topic", 80, 30);
     CHECK(app.screen == SCREEN_HOME, "最终回到书架");
 
+    /* 9b. 板块频道重新进入也重新请求（不复用上次列表） */
+    {
+        int ch0 = fake.n_qqch;
+        pc.capture = 0;
+        tap_u(&app, &pc, "channels_qq_refresh", 300, 302);
+        tap_u(&app, &pc, "chan_qq_top_first", 157, 190);
+        CHECK(app.screen == SCREEN_LIST && app.list_title &&
+                  strcmp(app.list_title, "腾讯新闻 · 要闻") == 0,
+              "进入腾讯要闻板块");
+        CHECK(fake.n_qqch == ch0 + 1, "首次进入板块频道发起请求");
+        tap_u(&app, &pc, "home_after_chan1", 80, 30);
+        pc.capture = 1;
+        tap_u(&app, &pc, "channels_qq_refresh2", 300, 302);
+        tap_u(&app, &pc, "chan_qq_top_again", 157, 190);
+        CHECK(app.screen == SCREEN_LIST && app.list_title &&
+                  strcmp(app.list_title, "腾讯新闻 · 要闻") == 0,
+              "重新进入腾讯要闻板块");
+        CHECK(fake.n_qqch == ch0 + 2, "重新点进板块频道重新发起请求");
+        CHECK(app.list_page == 0, "重新进入频道从第 1 页开始");
+        tap_u(&app, &pc, "home_after_chan2", 80, 30);
+        CHECK(app.screen == SCREEN_HOME, "板块刷新测试后回到书架");
+    }
+
     /* 10. 错误弹层 */
     fake.fail_all = 1;
     pc.capture = 1;
@@ -586,6 +818,67 @@ int main(int argc, char **argv) {
         app_init(&app2, CANVAS_W, CANVAS_H, font, home, fake_fetch, &fake, noop);
         CHECK(app2.font_pct == 110, "settings.txt 110% 保持");
         app_free(&app2);
+    }
+
+    /* 11a. 自定义字体持久化：新实例读取 settings.txt 的 reader_font_path；文件丢失则回退内置字体 */
+    {
+        char p[1024], fp[1200], content[1600];
+        DisplayHooks noop;
+        noop.present = NULL;
+        noop.ctx = NULL;
+        App app2;
+        snprintf(fp, sizeof(fp), "%s/userfonts/SampleSong-Regular.otf", home);
+        snprintf(p, sizeof(p), "%s/settings.txt", home);
+        snprintf(content, sizeof(content), "reader_font=90\nreader_font_path=%s\n", fp);
+        write_file(p, content, strlen(content));
+        app_init(&app2, CANVAS_W, CANVAS_H, font, home, fake_fetch, &fake, noop);
+        CHECK(app2.font_pct == 90 && app2.font_name && strcmp(app2.font_name, "SampleSong") == 0,
+              "启动读取 settings.txt 中的自定义字体与字号");
+        CHECK(app2.font_path && strcmp(app2.font_path, fp) == 0 && app2.font_owned != NULL,
+              "自定义字体加载成功并由 App 持有");
+        CHECK(font_regular_path(app2.font) && strcmp(font_regular_path(app2.font), fp) == 0,
+              "当前生效字体即设置里保存的字体文件");
+        app_free(&app2);
+        write_file(p, "reader_font=90\nreader_font_path=/nonexistent/missing-font.otf\n",
+                   strlen("reader_font=90\nreader_font_path=/nonexistent/missing-font.otf\n"));
+        app_init(&app2, CANVAS_W, CANVAS_H, font, home, fake_fetch, &fake, noop);
+        CHECK(app2.font_pct == 90 && app2.font_name && strcmp(app2.font_name, "思源黑体") == 0 &&
+                  app2.font_owned == NULL,
+              "保存的字体文件不存在时回退内置思源黑体");
+        app_free(&app2);
+    }
+
+    /* 11b. 待机唤醒：阅读中（且打开菜单）醒来 → 回到书架、清空缓存并整屏刷新 */
+    {
+        pc.capture = 0;
+        tap_u(&app, &pc, "resume_open_hot", 300, 198);
+        CHECK(app.screen == SCREEN_LIST && app.items.n == 50, "唤醒前进入热榜");
+        tap_u(&app, &pc, "resume_open_article", 300, row_center_y(&app, 0));
+        CHECK(app.screen == SCREEN_READER && app.reader_index == 0, "唤醒前进入阅读页");
+        open_reader_menu(&app, &pc);
+        CHECK(app.reader_panel == 1, "唤醒前打开阅读菜单");
+        int rank_before_resume = fake.n_qqrank;
+        int full_before = pc.full_frames;
+        int frames_before = pc.frames;
+        pc.capture = 1;
+        pc.label = "home_after_resume";
+        app_on_resume(&app);
+        CHECK(app.screen == SCREEN_HOME, "待机唤醒后回到书架");
+        CHECK(app.reader_panel == 0 && app.reader_index == -1 && app.items.n == 0 && app.feed == NULL,
+              "唤醒清空阅读页与列表缓存");
+        CHECK(app.modal == 0 && app.toast == NULL, "唤醒关闭弹层与提示");
+        CHECK(app.offline.n == 1, "唤醒后离线文章仍在书架");
+        CHECK(pc.last_full == 1 && pc.full_frames > full_before, "唤醒后触发整屏带闪刷新（full=1）");
+        CHECK(pc.frames == frames_before + 1, "唤醒重绘一帧书架");
+        CHECK(fake.n_qqrank == rank_before_resume, "唤醒本身不发起网络请求");
+        /* 唤醒回书架后重新点进热榜：重新请求最新资源 */
+        pc.capture = 0;
+        tap_u(&app, &pc, "resume_reenter_hot", 300, 198);
+        CHECK(app.screen == SCREEN_LIST && fake.n_qqrank == rank_before_resume + 1,
+              "唤醒回书架后重新点进热榜会重新请求");
+        pc.capture = 1;
+        tap_u(&app, &pc, "home_before_quit", 80, 30);
+        CHECK(app.screen == SCREEN_HOME, "回到书架准备退出");
     }
 
     /* 12. 返回键退出 */
