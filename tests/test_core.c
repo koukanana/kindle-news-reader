@@ -134,6 +134,11 @@ static void test_qq(void) {
         CHECK(strlen(it->time_text) == 11, "qq rank time text");
         CHECK(strstr(it->url, "view.inews.qq.com/k/20261224A04ZSD00") != NULL, "qq rank url");
     }
+    /* 热点榜显示 hotEvent.title（与腾讯新闻网页/App 热点榜一致），而不是文章长标题 */
+    if (list.n > 1) {
+        CHECK(strcmp(list.v[1].title, "中美经贸休战期延长6个月") == 0,
+              "qq rank uses hotEvent title for list display");
+    }
     itemlist_free(&list);
     free(err);
     err = NULL;

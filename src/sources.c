@@ -355,7 +355,10 @@ int sources_parse_qq_rank(const char *body, size_t len, ItemList *out, char **er
             free(id);
             continue;
         }
-        char *title = trim_dup(ts);
+        const JVal *he = json_obj_get(v, "hotEvent");
+        /* 与腾讯热点榜网页/App 一致：显示 hotEvent.title 的热搜词条标题；缺失时回退到文章标题 */
+        const char *hts = json_str(he, "title");
+        char *title = trim_dup(hts && *hts ? hts : ts);
         if (strncmp(id, "TIP", 3) == 0 || !*title) {
             free(id);
             free(title);
@@ -366,7 +369,6 @@ int sources_parse_qq_rank(const char *body, size_t len, ItemList *out, char **er
         it.kind = xstrdup("qq");
         it.id = id;
         it.title = title;
-        const JVal *he = json_obj_get(v, "hotEvent");
         it.hot = json_int(he, "hotScore", 0);
         it.rank = (int)json_int(he, "ranking", (long long)(out->n + 1));
         it.timestamp = json_int(v, "timestamp", 0);

@@ -123,6 +123,7 @@ typedef struct App {
     int list_rows;  /* 每页行数，渲染时计算 */
     int list_pages; /* 总页数，渲染时计算 */
     char list_updated[16]; /* 本次列表请求成功的本机时间 HH:MM:SS，显示在目录页右上角 */
+    long long list_fetched_at; /* 最近一次列表请求成功的时间戳（秒），用于目录页停留时自动刷新 */
 
     int reader_index;
     Doc rdoc;
@@ -152,6 +153,8 @@ void app_tap(App *a, int x, int y);
 void app_swipe(App *a, int x0, int y0, int x1, int y1);
 void app_key(App *a, int key);
 void app_set_now(App *a, long long epoch);
+/* 主循环周期调用：停留在目录页超过 10 分钟时静默重新请求最新列表（失败保留旧内容） */
+void app_tick(App *a);
 void app_reload_offline(App *a);
 /* 待机唤醒：终止当前阅读/列表状态、清空已缓存列表与弹层，回到书架并整屏刷新 */
 void app_on_resume(App *a);

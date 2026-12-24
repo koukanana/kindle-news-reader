@@ -17,7 +17,7 @@ case "$Z" in
   [+-][0-9][0-9][0-9][0-9])
     case "$Z" in +*) TZS=- ;; *) TZS=+ ;; esac
     TZH=${Z#?}; TZH=${TZH%??}; TZH=${TZH#0}
-    TZM=${Z#????}
+    TZM=${Z#???}
     if [ "$TZM" = "00" ]; then TZ="UTC$TZS$TZH"; else TZ="UTC$TZS$TZH:$TZM"; fi
     export TZ
     ;;

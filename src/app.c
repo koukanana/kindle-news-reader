@@ -155,6 +155,13 @@ static void format_local_now(char *buf, size_t cap) {
     strftime(buf, cap, "%H:%M:%S", &lt);
 }
 
+/* 目录页停留超过该秒数后静默重新请求（腾讯热点榜每 10 分钟更新一次） */
+#define LIST_AUTO_REFRESH_SEC 600
+
+static long long app_now(const App *a) {
+    return (a && a->now_override > 0) ? a->now_override : (long long)time(NULL);
+}
+
 static int fetch_next(App *a, const Feed *feed, Cursor cursor, const ItemList *seen, ItemList *out,
                       Cursor *out_cursor, int *out_has_more, char **err) {
     if (err) *err = NULL;
@@ -486,6 +493,7 @@ static void reset_list_cache(App *a) {
     a->list_page = 0;
     a->list_pages = 0;
     a->list_updated[0] = '\0';
+    a->list_fetched_at = 0;
 }
 
 static void reset_reader(App *a) {
@@ -770,9 +778,11 @@ static void open_feed(App *a, const Feed *feed, int from) {
     a->list_page = 0;
     {
         format_local_now(a->list_updated, sizeof(a->list_updated));
-        fprintf(stderr, "newsreader: %s 重新请求成功：%d 条，更新于 %s，首条：%s\n",
-                a->list_title ? a->list_title : "列表", a->items.n, a->list_updated,
-                a->items.n > 0 && a->items.v[0].title ? a->items.v[0].title : "");
+        a->list_fetched_at = app_now(a);
+        const char *t1 = a->items.n > 0 && a->items.v[0].title ? a->items.v[0].title : "";
+        const char *t10 = a->items.n >= 10 && a->items.v[9].title ? a->items.v[9].title : "";
+        fprintf(stderr, "newsreader: %s 重新请求成功：%d 条，更新于 %s，首条：%s，第10条：%s\n",
+                a->list_title ? a->list_title : "列表", a->items.n, a->list_updated, t1, t10);
     }
     a->screen = SCREEN_LIST;
     modal_close(a);
@@ -1936,6 +1946,51 @@ void app_on_resume(App *a) {
 }
 
 void app_set_now(App *a, long long epoch) { a->now_override = epoch; }
+
+/* 停留在目录页超过 10 分钟：静默重新请求当前列表第一页。
+ * 失败不打断阅读（保留旧列表）；成功后替换列表并刷新右上角时间。 */
+void app_tick(App *a) {
+    if (!a || a->screen != SCREEN_LIST || a->list_offline || !a->feed || a->modal) return;
+    long long now = app_now(a);
+    if (a->list_fetched_at <= 0) {
+        a->list_fetched_at = now;
+        return;
+    }
+    if (now - a->list_fetched_at < LIST_AUTO_REFRESH_SEC) return;
+    a->list_fetched_at = now; /* 先记账：失败后 10 分钟内不再重试 */
+    Cursor c;
+    memset(&c, 0, sizeof(c));
+    ItemList out;
+    itemlist_init(&out);
+    Cursor next = c;
+    int has_more = 0;
+    char *err = NULL;
+    if (fetch_next(a, a->feed, c, NULL, &out, &next, &has_more, &err) != 0) {
+        itemlist_free(&out);
+        free(err);
+        return;
+    }
+    if (out.n == 0) {
+        itemlist_free(&out);
+        free(err);
+        return;
+    }
+    int keep_page = a->list_page;
+    itemlist_free(&a->items);
+    a->items = out;
+    a->cursor = next;
+    a->has_more = has_more;
+    a->list_page = keep_page;
+    format_local_now(a->list_updated, sizeof(a->list_updated));
+    {
+        const char *t1 = a->items.n > 0 && a->items.v[0].title ? a->items.v[0].title : "";
+        const char *t10 = a->items.n >= 10 && a->items.v[9].title ? a->items.v[9].title : "";
+        fprintf(stderr, "newsreader: %s 自动刷新成功：%d 条，更新于 %s，首条：%s，第10条：%s\n",
+                a->list_title ? a->list_title : "列表", a->items.n, a->list_updated, t1, t10);
+    }
+    free(err);
+    app_render(a);
+}
 
 void app_render(App *a) {
     ui_init(&a->ui, &a->canvas, a->font);

@@ -127,10 +127,13 @@ static int fake_fetch(void *vctx, const HttpRequest *req, FetchResp *resp) {
         return -1;
     }
     if (strcmp(name, "qq_rank.json") == 0 && ctx->qq_rank_fresh) {
-        char *fresh = replace_once(data, "这一年，世界这样读懂中国式现代化",
-                                   "刷新验证：重新请求后的最新热榜标题", &len);
-        free(data);
-        data = fresh;
+        /* 替换夹具中所有同标题出现处（文章标题、hotEvent.title 等），列表显示 hotEvent.title */
+        while (strstr(data, "这一年，世界这样读懂中国式现代化")) {
+            char *fresh = replace_once(data, "这一年，世界这样读懂中国式现代化",
+                                       "刷新验证：重新请求后的最新热榜标题", &len);
+            free(data);
+            data = fresh;
+        }
     }
     resp->status = 200;
     resp->body = data;
@@ -660,6 +663,19 @@ int main(int argc, char **argv) {
                   "点目录右上角更新时间立即重新请求当前列表");
             CHECK(app.list_updated[0] != '\0' && strlen(app.list_updated) == 8,
                   "刷新后更新时间保留完整 HH:MM:SS");
+        }
+        /* 停留在目录页不离开：超过 10 分钟由主循环静默自动刷新最新列表 */
+        {
+            long long base = (long long)time(NULL);
+            int before_r3 = fake.n_qqrank;
+            app_set_now(&app, base);
+            app_tick(&app);
+            CHECK(fake.n_qqrank == before_r3, "目录页 10 分钟内不重复自动刷新");
+            app_set_now(&app, base + 601);
+            app_tick(&app);
+            CHECK(fake.n_qqrank == before_r3 + 1 && app.screen == SCREEN_LIST,
+                  "目录页停留超过 10 分钟自动重新请求最新列表");
+            app_set_now(&app, 0);
         }
         fake.qq_rank_fresh = 0;
         tap_u(&app, &pc, "home_after_refresh", 80, 30);

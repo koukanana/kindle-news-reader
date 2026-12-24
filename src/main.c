@@ -290,6 +290,7 @@ int main(int argc, char **argv) {
         }
         prev_boot = nb;
         prev_mono = nm;
+        app_tick(&app);
     }
     fprintf(stderr, "newsreader: 退出 pid=%ld\n", (long)getpid());
     rc = 0;

@@ -131,5 +131,18 @@ echo "$OLD3" > "$PIDF"
 sh "$ROOT/stop.sh"
 check "停止脚本结束本程序" "$(alive "$OLD3")" "no"
 
+echo "== 时区分钟解析（设备 date +%z 可能返回 +0759 这类带分钟偏移）"
+FAKEBIN=$TMP/fakebin
+mkdir -p "$FAKEBIN"
+cat > "$FAKEBIN/date" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "+%z" ]; then echo "+0759"; exit 0; fi
+exec /bin/date "$@"
+EOF
+chmod +x "$FAKEBIN/date"
+PATH="$FAKEBIN:$PATH" sh "$ROOT/start_kual.sh"
+wait_started 5
+check "带分钟偏移导出为 POSIX TZ（+0759 → UTC-7:59）" "$(grep -c 'FAKE-TZ=UTC-7:59' "$LOG" 2>/dev/null || true)" "1"
+
 printf 'scripts: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
