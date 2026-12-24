@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "name": "新闻 · 启动",
+      "priority": 1,
+      "action": "bin/start.sh",
+      "params": ""
+    },
+    {
+      "name": "新闻 · 停止",
+      "priority": 2,
+      "action": "bin/stop.sh",
+      "params": ""
+    }
+  ]
+}

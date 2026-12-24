@@ -1,0 +1,230 @@
+# 新闻 · Kindle 原生新闻阅读器
+
+> kindle-news-reader v1.0.0 —— 越狱 Kindle 上的纯 C 新闻客户端。不跑 KOReader、不跑 Android、不用 WebView，直接运行在 Kindle 的 Linux 用户态：自己写帧缓冲、自己排字分页、自己读触摸和按键，内置 HTTPS 与离线存储。
+
+把腾讯新闻、今日头条的**热榜、板块（共 51 个）与正文**搬进 Kindle 墨水屏，交互节奏参照微信读书 Kindle 版：**书架 → 板块 → 目录 → 阅读页**，点按、左右滑、物理翻页键都能用。
+
+<p align="center">
+  <img src="docs/screenshots/home.png" width="215" alt="书架">
+  <img src="docs/screenshots/list.png" width="215" alt="目录">
+  <img src="docs/screenshots/reader.png" width="215" alt="阅读页">
+</p>
+<p align="center">
+  <img src="docs/screenshots/reader_menu.png" width="215" alt="阅读菜单">
+  <img src="docs/screenshots/font_picker.png" width="215" alt="选择字号">
+  <img src="docs/screenshots/channels.png" width="215" alt="板块">
+</p>
+
+<p align="center"><sub>书架 · 目录（每页 10 条）· 阅读页（纯黑正文 + 页脚页码）· ⋯ 菜单 · 选择字号（60%–150%）· 板块（腾讯 26 + 头条 25）</sub></p>
+
+## 功能
+
+- **书架**：应用名《新闻》，书库封面为 600×900 的 Kindle 标准封面（`tools/make_cover.py` 生成：黑色圆角方块里一张折角报纸 logo + 标题「新闻」）。入口：腾讯新闻 · 热榜（50 条）/ 腾讯新闻 · 板块（26 个）/ 今日头条 · 热榜（50 条）/ 今日头条 · 板块（25 个）/ 离线文章。
+- **51 个板块全部放出**：两来源顶部 Tab 切换，每页最多 12 个，底部 `‹ 上一页 · 1 / 3 · 下一页 ›`。
+  - 腾讯新闻 26 个：要闻、国际、军事、财经、科技、AI、股票、理财、汽车、房产、教育、健康、体育、NBA、足球、电竞、娱乐、电影、电视剧、游戏、数码、科学、历史、育儿、北京、上海。
+  - 今日头条 25 个：热点、财经、科技、体育、娱乐、军事、国际、健康、教育、历史、美食、旅游、育儿、游戏、美文、房产、三农、养生、媒体、股票、健身、星座、法律、时尚、家居。
+- **目录**：每条显示 `序号 + 标题（单行省略）+ 来源 · 时间 · 热度`（微头条/话题带标记），**每页固定 10 条**，行高按屏幕高度均分；底部 `‹ 上一页 · 页码 · 下一页 ›`，还有下一页时末尾有「加载更多…」行。头条频道是文章/微头条混合流，整页无新内容时自动续翻去重。
+- **阅读页**：标题 → 来源/时间/热度/讨论/阅读 → 分隔线 → 导读 → 段落（中文避头尾折行、英文按词折行）；顶栏只有 `‹ 目录` 和右上 `⋯`，**页码居中放在页脚**（`1 / 27`），正文排版自动为其留白。
+- **阅读菜单（右上 `⋯`）**：上一篇 · 下一篇 · 保存离线 · 字体大小（右侧显示当前百分比，已保存时显示「已保存」）；点菜单外或返回键关闭。
+- **选择字号**：整页面板列出 **60% / 70% / … / 150% 共 10 档**，右侧用该档实际 px 渲染示例「新闻正文 Aa 123」，当前档带浅底和「当前」徽标。选中立即应用并重排、尽量停在你正在读的那一行（整行匹配 → 前 3 字 → 按比例）；`‹ 返回` 取消。设置写入 `data/settings.txt`，重启保持。
+- **纯黑文字**：墨水屏上所有文字统一纯黑（灰度 0），仅卡片底色（245）、选中底色与分隔线（200）保留浅灰层次。
+- **翻页**：点正文 / 左滑 / 物理右方向键翻下一页；到本文末页自动进入下一篇（列表末尾且还有更多时自动加载下一页）。右滑 / 物理左方向键回翻，第 1 页再往前切换上一篇。
+- **离线保存**：菜单点「保存离线」→ 写入 `data/offline/<来源_编号>.html`（自包含样式，电脑/KOReader 也能看）、同名 `.txt`（本应用重开用）和 `index.tsv`，之后在书架「离线文章」里离线阅读、连续翻篇。
+- **触摸与按键**：evdev 单点 + MT 协议 B，支持左右滑手势与物理翻页/返回键。
+
+### 操作对照
+
+| 操作 | 触摸 / 按键 |
+|---|---|
+| 打开卡片 / 板块 / 目录条目 | 点按 |
+| 板块、目录翻页 | 点底部上一页/下一页，或左/右滑，或物理左/右键 |
+| 阅读翻页 | 点正文 / 左滑翻下一页，右滑回上一页；或 `⋯` → 上一篇 / 下一篇；或物理左/右键 |
+| 打开阅读菜单 | 阅读页右上角 `⋯`；点菜单外或返回键关闭 |
+| 选择字号 | `⋯` → 字体大小 → 点 60%–150% 任一档；`‹ 返回` 取消 |
+| 返回上一层 | 左上 `‹ 目录` / `‹ 书架`，或物理返回键；在书架按返回键退出 |
+| 关闭加载/错误弹层 | 点任意处或 OK/返回键 |
+
+## 架构
+
+```
+触摸/按键 → evdev（input.c）→ 状态机 App（app.c）
+                                ├─ 取数/解析（net.c → 内置 mbedtls HTTPS, sources.c, text.c, json.c）
+                                ├─ 排版分页（font.c + stb_truetype, ui.c, 打开文章时一次性预排为 RPage 数组）
+                                ├─ 离线存储（store.c → data/offline/*.html + *.txt + index.tsv）
+                                └─ 渲染 → Canvas 8 位灰度（canvas.c）→ FBInk 刷新（fb.c）
+```
+
+- **直写 `/dev/fb0`**：mmap 帧缓冲，支持 8bpp 灰度以及 16/32bpp。
+- **墨屏刷新走 FBInk CLI**：换屏（整屏重绘）用 `GC16 + -f` 闪刷；翻页用**无闪 `GC16`**，每 10 次翻页插一次带 `-f` 的 `GC16` 清残影（PW4 真机上 `DU` 整屏 `-s` 不会更新画面，所以不用）。
+- **零运行时依赖**：静态 ARM 可执行文件（仅 libc/libm）+ 随包字体；内置 mbedtls 3.6.2 HTTPS 客户端与 Mozilla CA 根证书，设备没有 `curl` 也能联网。
+- **预分页**：打开文章时一次性切页（标题/元信息/分隔线/导读/段落 → `RPage` 数组），翻页零重排、零网络；改字号才重排一次并保留阅读位置。
+
+## 安装（预编译包）
+
+下载 [Releases](https://github.com/koukanana/kindle-news-reader/releases) 里最新的 `newsreader-kindle-v1.0.0.zip` 并解压，得到：
+
+```
+newsreader/                → 拷到 Kindle 根目录 /mnt/us/newsreader/
+extensions/newsreader/     → 拷到 /mnt/us/extensions/newsreader/
+documents/新闻.sh          → 拷到 /mnt/us/documents/
+```
+
+（通过 USB 连接 Kindle 后，这些路径就是磁盘根目录下的同名文件夹。）
+
+前提与检查：
+
+1. Kindle 已越狱并装有 **KUAL**（用于从菜单启动/停止应用）。
+2. 设备上有 **FBInk**：默认依次查找 `/mnt/us/koreader/fbink`（KOReader 自带）、`/mnt/us/extensions/fbink/bin/fbink`、`/usr/local/bin/fbink`、`/usr/bin/fbink` 与 `PATH`，也可用 `NEWSREADER_FBINK` 指定。
+3. 预编译包已内置 HTTPS，无需设备上有 `curl`。
+
+使用：在 Kindle 上打开 **KUAL → 新闻 · 启动**，屏幕出现书架；KUAL → **新闻 · 停止** 结束进程。也可以从书库打开《新闻》（KUAL 扩展安装后书库里的脚本电子书，封面即 `icon.png`）。如果书库封面/书名是旧的缓存，重启一次 Kindle 即可刷新。
+
+SSH 方式（不经过 KUAL）：
+
+```sh
+sh /mnt/us/extensions/newsreader/bin/start.sh
+tail -f /mnt/us/newsreader/data/run.log   # 日志：屏幕规格、fbink 路径、启动信息
+```
+
+### 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `NEWSREADER_HOME` | 数据目录（默认应用目录下 `data`；离线文章在 `$HOME/offline/`） |
+| `NEWSREADER_FONTS` | 字体目录（默认 `<应用目录>/fonts/noto`） |
+| `NEWSREADER_APPDIR` | 应用根目录（默认由可执行文件路径推断） |
+| `NEWSREADER_FB_DEV` | 帧缓冲设备（默认 `/dev/fb0`） |
+| `NEWSREADER_FBINK` | `fbink` 可执行文件路径（默认自动查找） |
+| `NEWSREADER_PAGE_MODE` | 翻页刷新波形，默认 `GC16`（不闪整屏重绘）；可试 `REAGL` / `GL16` / `GC16_FAST`（支持度因机型而异） |
+| `NEWSREADER_FULL_MODE` | 换屏刷新波形，默认 `GC16`（配合 `-f` 闪刷） |
+| `NEWSREADER_TOUCH_SWAP=1` | 触摸 X/Y 对调（触摸轴与显示方向不一致时用） |
+| `NEWSREADER_TOUCH_INV_X=1` / `NEWSREADER_TOUCH_INV_Y=1` | 反转触摸 X / Y 轴 |
+| `NEWSREADER_SHOT_DIR` / `NEWSREADER_SHOT_MAX` | 排障用逐帧截图目录与上限（默认关闭，开启后每帧约多 150ms） |
+
+## 从源码构建
+
+### 路线 A：zig（推荐，单工具链全静态）
+
+不需要安装 ARM 交叉工具链：zig 自带 musl 与编译器，直接交叉编译出静态 ARM 可执行文件（mbedtls 也一起编进去）。
+
+```sh
+# 安装 zig（0.17.1 实测；brew install zig 或从 ziglang.org 下载）
+make kindle                      # 默认 arm-linux-musleabi -mcpu=cortex_a9（软浮点，适配 PW3/PW4 等旧固件）
+make kindle-hf                   # FW >= 5.16.3 的硬浮点固件（arm-linux-musleabihf）
+make probe                       # 可选：设备诊断探针 build/nr-probe（同 zig 编译）
+make package                     # 打包到 dist/newsreader-kindle/
+```
+
+若 `zig` 不在 `PATH`：`make kindle ZIG=/path/to/zig`。
+
+### 路线 B：koxtoolchain / GCC（用设备上的 curl）
+
+```sh
+git clone https://github.com/koreader/koxtoolchain.git
+cd koxtoolchain && ./gen.sh kindlepw2     # 或 ./gen.sh kindlehf
+export PATH="$PWD/x-tools/$(ls x-tools | head -1)/bin:$PATH"
+cd -
+
+./scripts/build_kindle.sh                 # 自动探测工具链；或 make kindle-gcc CROSS_COMPILE=arm-linux-gnueabi-
+make package BIN=build/newsreader-native-gcc
+```
+
+此路线不带内置 HTTPS，运行时调用设备上的 `curl` 命令（多数 Kindle 固件自带 `/usr/bin/curl`）。也可以自行静态链接 libcurl：`make kindle-gcc CROSS_COMPILE=... KINDLE_DEFS=-DUSE_LIBCURL KINDLE_LIBS="-lcurl -lm"`（此时去掉静态链接）。
+
+### 一键部署到已挂载的 Kindle
+
+```sh
+sh scripts/deploy_usb.sh                 # 默认 /Volumes/Kindle（macOS），或 KINDLE_VOL=/mnt/us
+```
+
+只覆盖 `newsreader/`、`extensions/newsreader/` 与 `documents/新闻.sh`，并清理旧版遗留的 `documents/今日热闻.sh`、`documents/热闻诊断.sh` 及其 `.sdr`。
+
+## 宿主机测试与界面预览
+
+无需 Kindle，直接在本机跑：
+
+```sh
+make test          # test_core（185 条断言）+ preview（112 条断言，输出 60 帧 800×1200 PNG 到 preview/）
+make test-san      # 同上，开启 AddressSanitizer + UBSan
+make preview       # 只重新生成预览截图
+make live-check    # 联网冒烟：用内置 HTTPS 客户端走真实接口（腾讯热榜/频道/正文、头条热榜/频道/正文/微头条/话题）
+make syntax-check  # 用 tests/stub 里的最小 Linux 头文件桩检查平台层 fb.c / input.c / main.c
+```
+
+`tests/preview.c` 用夹具假网络（按 URL/请求体路由到 `tests/fixtures/`）驱动真实状态机：书架 → 腾讯热榜（目录每页 10 条、第 10 条可点开）→ 阅读 → `⋯` 菜单开/关/点外关闭/返回键关闭 → 选字号 80%/60%/150%/100% 与重排保位置、取消不改字号、`settings.txt` 落盘与重启读取 → 菜单上一篇/下一篇与点按、滑动翻页 → 保存离线 → 离线重开 → 腾讯板块翻 3 页并点开「历史」→ 头条板块翻 3 页 → 头条财经 → 加载更多 / 滑动翻页 → 微头条 → 头条热榜话题聚合 → 断网错误弹层 → 返回键退出。
+
+当前状态：`test_core 185 passed, 0 failed`；`preview 112 passed, 0 failed`；ASan/UBSan 无报错无泄漏。
+
+## 已知限制
+
+- **真机验证范围**：在 **Kindle PaperWhite 4**（1072×1448、8bpp 灰度帧缓冲、FBInk 来自 `/mnt/us/koreader/fbink`、触摸 `cyttsp4_mt` / `event1`）上验证了书架、热榜/板块目录、正文与翻页、51 个板块、离线保存/重开、纯黑界面、选择字号、`⋯` 菜单与页脚页码。其它机型/固件（尤其是 16/32bpp 帧缓冲、硬浮点新固件）未逐一验证；触摸轴方向不一致时可用上表环境变量调整。
+- **刷新依赖 FBInk**：没有 FBInk 时程序会写帧缓冲但屏幕不会及时刷新（日志有 `fbink 刷新失败`）。
+- **接口是网页公开请求**：非官方开放 API，随时可能变更、限流或返回验证页；解析失败时会提示原因。仅供个人学习与阅读，请低频使用并遵守各平台条款。
+- **字体体积**：`fonts/noto` 两份 OTF 合计约 16.8 MB；空间紧张时可只保留 Regular（粗体会回退到 Regular）。
+- **功耗**：单线程同步取数，无后台轮询；不操作时阻塞在 `poll()` 上，不耗 CPU。
+- **界面语言**：仅简体中文。
+
+## 数据来源与接口
+
+所有请求均为站点页面自身调用的公开接口，无需登录、不发送个人数据：
+
+| 用途 | 请求 |
+|---|---|
+| 腾讯新闻 · 热榜 | `GET https://r.inews.qq.com/gw/event/hot_ranking_list?page_size=50` |
+| 腾讯新闻 · 板块（20 个） | `POST https://i.news.qq.com/web_feed/getHotModuleList`（`channel_id` 如 `news_news_top`、`news_news_tech`、`news_news_fx`） |
+| 腾讯新闻 · 板块（6 个：理财/电视剧/历史/育儿/北京/上海） | `POST https://i.news.qq.com/web_feed/getPCList`（首页 `forward:"2"`，第 2 页 `forward:"1"`、`is_local_chlid:"0"`；仅前两页有效） |
+| 腾讯新闻 · 正文 | `GET https://view.inews.qq.com/k/<id>` |
+| 今日头条 · 热榜 | `GET https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc` |
+| 今日头条 · 热榜话题聚合 | `GET https://api.toutiaoapi.com/api/trending/topic/<id>/?rank=51` + `/api/feed/topic_innerflow/v1/` |
+| 今日头条 · 板块（25 个） | `GET https://i.snssdk.com/api/news/feed/v88/?category=<cat>&count=20&aid=13[&max_behot_time=…]` |
+| 今日头条 · 正文 | `GET https://m.toutiao.com/article/<group_id>/` |
+
+内容规则：腾讯只保留 `articletype == "0"` 的文字文章；头条混合流只保留 `cell_type 0` 且无视频的文章与 `cell_type 32` 的微头条（正文已在列表接口里，不再发请求），视频、推广、赛事卡片自动跳过。不存在的频道 ID 腾讯会静默回退成要闻、头条未知分类会回退成通用推荐流，因此板块清单只收录实测内容独立的频道。
+
+## 目录结构
+
+```
+.
+├── Makefile                  # 宿主机测试 / zig 交叉编译 / 打包
+├── scripts/                  # build_kindle.sh（GCC 路线）、deploy_usb.sh（一键部署 USB）
+├── src/
+│   ├── main.c                # 入口：字体目录、帧缓冲、输入、事件循环
+│   ├── fb.c / fb.h           # /dev/fb0 写入 + FBInk CLI 刷新
+│   ├── input.c / input.h     # evdev 触摸与实体按键
+│   ├── app.c / app.h         # 状态机、取数流程、分页排版、界面渲染与浮层
+│   ├── canvas.c / .h         # 8 位灰度画布、圆角矩形、PNG 导出（测试用）
+│   ├── font.c / .h           # stb_truetype 光栅化 OTF + 字形缓存
+│   ├── ui.c / .h             # 600×800 设计单位绘制、中文折行、省略号
+│   ├── sources.c / .h        # 接口请求构造与列表解析（Feed 表、Cursor、板块清单）
+│   ├── text.c / .h           # HTML 清洗、正文/微头条/话题解析、元信息行
+│   ├── store.c / .h          # 离线 HTML / TXT / index.tsv 读写
+│   ├── net.c / .h            # HTTP：内置 mbedtls 客户端（或 libcurl / curl CLI）
+│   ├── http_native.c / .h    # mbedtls HTTPS 客户端（-DUSE_NATIVE_HTTP）
+│   ├── ca_bundle.c / .h      # 内置 CA 根证书
+│   └── json.c / .h, util.c / .h
+├── vendor/
+│   ├── mbedtls/              # Mbed TLS 3.6.2（Apache-2.0）
+│   ├── stb_truetype.h        # 公有领域 / MIT
+│   └── cacert.pem            # Mozilla CA 证书包
+├── fonts/noto/               # Noto Sans SC Regular/Bold OTF（SIL OFL 1.1）
+├── tests/
+│   ├── test_core.c           # 185 条解析/存储/工具/板块表断言
+│   ├── preview.c             # 假网络驱动全流程，112 条断言 + 60 帧 PNG
+│   ├── fixtures/             # 公开接口响应样本
+│   └── stub/linux/           # 宿主机语法检查用的最小 Linux 头文件桩
+├── tools/
+│   ├── make_cover.py         # 生成 600×900 封面 icon.png（Pillow）
+│   ├── live_check.c          # 联网冒烟
+│   └── probe.c               # 设备诊断探针 nr-probe
+├── package/                  # 分发文件（KUAL 扩展、启动脚本、书库脚本、封面）
+├── docs/screenshots/         # README 截图
+├── LICENSE                   # MIT
+└── THIRD_PARTY_NOTICES.md    # 第三方组件许可
+```
+
+## 许可证与致谢
+
+- 本项目代码以 [MIT License](LICENSE) 发布。
+- 第三方组件：Mbed TLS（Apache-2.0）、Noto Sans SC（SIL OFL 1.1）、stb_truetype（公有领域 / MIT）、Mozilla CA 证书包（MPL-2.0），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 架构思路参考 [Isword-weread](https://github.com/snill5/isword-weread-kindle)（未公开源码，仅按公开说明用纯 C 复刻）；热榜接口方案参考 [imsyy/DailyHotApi](https://github.com/imsyy/DailyHotApi)（MIT）。
+- 本项目与腾讯、字节跳动、Amazon、KOReader、微信读书均无关联。

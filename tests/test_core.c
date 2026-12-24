@@ -1,0 +1,423 @@
+/* 核心模块单元测试：JSON / HTML 清洗 / 榜单与正文解析 / 请求构造 */
+#include "../src/json.h"
+#include "../src/sources.h"
+#include "../src/text.h"
+#include "../src/util.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+extern void tzset(void);
+
+static int passed = 0, failed = 0;
+
+#define CHECK(cond, msg)                                                       \
+    do {                                                                       \
+        if (cond) {                                                            \
+            passed++;                                                          \
+        } else {                                                               \
+            failed++;                                                          \
+            printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, msg);               \
+        }                                                                      \
+    } while (0)
+
+static char *read_fixture(const char *name) {
+    char path[512];
+    snprintf(path, sizeof(path), "tests/fixtures/%s", name);
+    size_t len = 0;
+    char *s = read_file(path, &len);
+    if (!s) {
+        printf("FATAL missing fixture %s\n", path);
+        exit(2);
+    }
+    return s;
+}
+
+static void test_json(void) {
+    const char *src = "{\"a\":\"\\u4eca\\u65e5\",\"b\":[1,2.5,{\"c\":true}],\"d\":null,\"e\":\"x\\ny\"}";
+    char *err = NULL;
+    JVal *v = json_parse(src, strlen(src), &err);
+    CHECK(v && v->type == JSON_OBJ, "json object parses");
+    CHECK(v && strcmp(json_str(v, "a"), "今日") == 0, "json \\u escape decodes UTF-8");
+    CHECK(v && json_int(v, "b", -1) == -1, "json_int on array returns default");
+    if (v) {
+        const JVal *b = json_obj_get(v, "b");
+        CHECK(b && json_len(b) == 3, "json array length");
+        CHECK(json_arr_get(b, 1) && json_arr_get(b, 1)->type == JSON_NUM &&
+                  json_arr_get(b, 1)->u.num.d == 2.5,
+              "json float number");
+        CHECK(json_bool(json_arr_get(b, 2), "c", 0) == 1, "json nested bool");
+        CHECK(json_obj_get(v, "d") && json_obj_get(v, "d")->type == JSON_NULL, "json null");
+        CHECK(strcmp(json_str(v, "e"), "x\ny") == 0, "json newline escape");
+    }
+    json_free(v);
+    CHECK(json_parse("{bad", 4, &err) == NULL && err != NULL, "json invalid reports error");
+    free(err);
+
+    const char *arr = "[{\"id\":\"a\"},{\"id\":2}]";
+    JVal *a = json_parse(arr, strlen(arr), NULL);
+    CHECK(a && json_len(a) == 2, "json root array");
+    char *id2 = json_scalar_to_str(json_arr_get(a, 1), "id");
+    CHECK(id2 && strcmp(id2, "2") == 0, "json scalar number to string");
+    free(id2);
+    json_free(a);
+}
+
+static void test_text_helpers(void) {
+    char *e = text_decode_entities("A&amp;B&#x4ECA;&#22825;&hellip;&nbsp;&unknown;");
+    CHECK(strcmp(e, "A&B今天… &unknown;") == 0, "decode entities");
+    free(e);
+
+    StrList lines = text_html_lines(
+        "<div>第一段<br>第二行</div><script>var x=1;</script>"
+        "<p>第三&nbsp;&nbsp;段</p><p></p>");
+    CHECK(lines.n == 3, "html lines count");
+    if (lines.n == 3) {
+        CHECK(strcmp(lines.v[0], "第一段") == 0, "html line 1");
+        CHECK(strcmp(lines.v[1], "第二行") == 0, "html line 2");
+        CHECK(strcmp(lines.v[2], "第三 段") == 0, "html line 3 with nbsp collapsed");
+    }
+    strlist_free(&lines);
+
+    char *t = text_headline("  这是一段   很长的标题文字用来测试截断  ", 10);
+    CHECK(utf8_count(t, strlen(t)) == 11, "headline truncates to max+ellipsis");
+    CHECK(strstr(t, "…") != NULL, "headline ends with ellipsis");
+    free(t);
+
+    char buf[32];
+    format_hot(14130851, buf, sizeof(buf));
+    CHECK(strcmp(buf, "1413.1万") == 0, "format_hot 1413.1万");
+    format_hot(843697, buf, sizeof(buf));
+    CHECK(strcmp(buf, "84.4万") == 0, "format_hot 84.4万");
+    format_hot(100000000, buf, sizeof(buf));
+    CHECK(strcmp(buf, "1亿") == 0, "format_hot 1亿");
+    format_hot(1234, buf, sizeof(buf));
+    CHECK(strcmp(buf, "1234") == 0, "format_hot small");
+
+    format_datetime_prefix("2026-12-24 19:34:24", buf, sizeof(buf));
+    CHECK(strcmp(buf, "12-24 19:34") == 0, "format datetime prefix");
+    format_datetime_prefix("bad", buf, sizeof(buf));
+    CHECK(buf[0] == '\0', "format datetime invalid");
+
+    format_time_epoch(1798112100LL, buf, sizeof(buf));
+    CHECK(strlen(buf) == 11 && buf[2] == '-' && buf[5] == ' ' && buf[8] == ':',
+          "format epoch -> MM-DD HH:MM");
+}
+
+static void test_qq(void) {
+    char *json = read_fixture("qq_rank.json");
+    ItemList list;
+    itemlist_init(&list);
+    char *err = NULL;
+    int rc = sources_parse_qq_rank(json, strlen(json), &list, &err);
+    CHECK(rc == 0 && err == NULL, "qq rank parses");
+    CHECK(list.n == 50, "qq rank has 50 items after dropping TIP");
+    if (list.n > 0) {
+        Item *it = &list.v[0];
+        CHECK(strcmp(it->kind, "qq") == 0, "qq rank kind");
+        CHECK(strcmp(it->id, "20261224A04ZSD00") == 0, "qq rank first id");
+        CHECK(strstr(it->title, "这一年") != NULL, "qq rank first title");
+        CHECK(it->hot == 843697, "qq rank hot score");
+        CHECK(strlen(it->time_text) == 11, "qq rank time text");
+        CHECK(strstr(it->url, "view.inews.qq.com/k/20261224A04ZSD00") != NULL, "qq rank url");
+    }
+    itemlist_free(&list);
+    free(err);
+    err = NULL;
+
+    /* 榜单解析失败路径 */
+    rc = sources_parse_qq_rank("not json", 8, &list, &err);
+    CHECK(rc == -1 && err != NULL, "qq rank invalid json errors");
+    free(err);
+    free(json);
+
+    json = read_fixture("qq_channel_tech.json");
+    itemlist_init(&list);
+    err = NULL;
+    Cursor next;
+    int has_more = 0;
+    const Feed *tech = sources_find("qq_tech");
+    CHECK(tech && tech->mode == FEED_QQ_CHANNEL, "qq_tech feed defined");
+    HttpRequest req;
+    sources_build_request(tech, NULL, &req);
+    CHECK(strcmp(req.method, "POST") == 0, "qq channel uses POST");
+    CHECK(strcmp(req.url, "https://i.news.qq.com/web_feed/getHotModuleList") == 0,
+          "qq channel url");
+    CHECK(strstr(req.body, "\"flush_num\":1") != NULL, "qq channel body flush_num 1");
+    CHECK(strstr(req.body, "\"channel_id\":\"news_news_tech\"") != NULL, "qq channel body channel_id");
+    Cursor p2 = {1, 2, 0};
+    sources_build_request(tech, &p2, &req);
+    CHECK(strstr(req.body, "\"flush_num\":2") != NULL, "qq channel body flush_num 2");
+
+    rc = sources_parse_page(tech, json, strlen(json), NULL, &list, &next, &has_more, &err);
+    CHECK(rc == 0, "qq channel page parses");
+    CHECK(list.n == 18, "qq channel keeps 18 text articles");
+    CHECK(has_more == 1 && next.valid && next.page == 2, "qq channel next page 2");
+    if (list.n > 0) {
+        Item *it = &list.v[0];
+        CHECK(strcmp(it->source, "财联社") == 0, "qq channel source from media_info");
+        CHECK(strcmp(it->time_text, "12-24 19:00") == 0, "qq channel publish time formatted");
+        CHECK(strstr(it->title, "Anthropic") != NULL, "qq channel first title");
+        CHECK(strlen(it->abstract) > 0, "qq channel abstract populated");
+    }
+    itemlist_free(&list);
+    free(err);
+    free(json);
+
+    /* 正文：频道文章 + 热榜文章 */
+    json = read_fixture("qq_channel_article.html");
+    Item item;
+    memset(&item, 0, sizeof(item));
+    item.title = xstrdup("列表标题");
+    item.source = xstrdup("财联社");
+    item.time_text = xstrdup("12-24 19:00");
+    Doc doc;
+    err = NULL;
+    rc = text_parse_qq_article(json, &item, &doc, &err);
+    CHECK(rc == 0, "qq article parses");
+    CHECK(doc.nparas >= 1, "qq article has paragraphs");
+    {
+        int bad = 0;
+        for (int i = 0; i < doc.nparas; i++) {
+            if (strstr(doc.paras[i], "听全文") || strstr(doc.paras[i], "责任编辑")) bad++;
+        }
+        CHECK(bad == 0, "qq article paragraphs cleaned");
+        CHECK(doc.time_text && strlen(doc.time_text) > 0, "qq article datetime found");
+        CHECK(doc.source && strlen(doc.source) > 0, "qq article source found");
+        CHECK(doc.title && strlen(doc.title) > 0, "qq article title found");
+    }
+    doc_free(&doc);
+    free(json);
+
+    json = read_fixture("qq_article.html");
+    rc = text_parse_qq_article(json, &item, &doc, &err);
+    CHECK(rc == 0 && doc.nparas >= 1, "qq hot article parses");
+    for (int i = 0; i < doc.nparas; i++) {
+        CHECK(strstr(doc.paras[i], "听全文") == NULL, "qq hot article no widget text");
+    }
+    doc_free(&doc);
+    free(json);
+    item_free(&item);
+}
+
+static void test_toutiao(void) {
+    char *json = read_fixture("tt_hot.json");
+    ItemList list;
+    itemlist_init(&list);
+    char *err = NULL;
+    int rc = sources_parse_toutiao_hot(json, strlen(json), &list, &err);
+    CHECK(rc == 0 && list.n == 50, "tt hot 50 items");
+    if (list.n > 0) {
+        Item *it = &list.v[0];
+        CHECK(strcmp(it->kind, "tt_topic") == 0, "tt hot kind");
+        CHECK(it->cluster && strcmp(it->cluster, "7722761928359022122") == 0, "tt hot cluster");
+        CHECK(it->hot == 14130851, "tt hot hotvalue");
+        CHECK(strcmp(it->label, "hot") == 0, "tt hot label");
+    }
+    itemlist_free(&list);
+    free(err);
+    free(json);
+
+    const Feed *fin = sources_find("tt_finance");
+    CHECK(fin && fin->mode == FEED_TT_CHANNEL, "tt_finance feed defined");
+    HttpRequest req;
+    Cursor cur = {1, 0, 1798107301LL};
+    sources_build_request(fin, &cur, &req);
+    CHECK(strcmp(req.method, "GET") == 0, "tt channel GET");
+    CHECK(strstr(req.url, "i.snssdk.com/api/news/feed/v88/") != NULL, "tt channel url");
+    CHECK(strstr(req.url, "category=news_finance") != NULL, "tt channel category");
+    CHECK(strstr(req.url, "max_behot_time=1798107301") != NULL, "tt channel cursor param");
+
+    json = read_fixture("tt_channel_finance.json");
+    itemlist_init(&list);
+    Cursor next;
+    int has_more = 0;
+    err = NULL;
+    rc = sources_parse_page(fin, json, strlen(json), NULL, &list, &next, &has_more, &err);
+    CHECK(rc == 0, "tt channel parses");
+    CHECK(list.n == 8, "tt channel keeps 6 micro + 2 articles");
+    int micros = 0, arts = 0;
+    for (int i = 0; i < list.n; i++) {
+        if (strcmp(list.v[i].kind, "tt_micro") == 0) micros++;
+        if (strcmp(list.v[i].kind, "tt_article") == 0) arts++;
+    }
+    CHECK(micros == 6 && arts == 2, "tt channel mix matches fixture");
+    CHECK(list.n > 0 && strcmp(list.v[0].kind, "tt_micro") == 0 &&
+              strcmp(list.v[0].source, "江钟鸣") == 0,
+          "tt micro author from user.name");
+    CHECK(has_more == 1 && next.valid && next.max_behot_time > 0, "tt channel next cursor");
+    CHECK(list.n > 0 && strlen(list.v[0].text) > 20, "tt micro carries full text");
+    itemlist_free(&list);
+    free(err);
+    free(json);
+
+    json = read_fixture("tt_channel_finance_p2.json");
+    Cursor cur2;
+    cur2.valid = 1;
+    cur2.max_behot_time = next.max_behot_time;
+    itemlist_init(&list);
+    err = NULL;
+    rc = sources_parse_page(fin, json, strlen(json), &cur2, &list, &next, &has_more, &err);
+    CHECK(rc == 0 && list.n >= 6, "tt channel page 2 parses");
+    CHECK(next.valid && next.max_behot_time > 0, "tt channel page 2 cursor");
+    itemlist_free(&list);
+    free(err);
+    free(json);
+
+    /* 微头条正文 */
+    Item micro;
+    memset(&micro, 0, sizeof(micro));
+    micro.title = xstrdup("微头条标题");
+    micro.source = xstrdup("头条用户");
+    micro.text = xstrdup("第一段内容\n第二段内容");
+    Doc doc;
+    rc = text_parse_toutiao_micro(&micro, &doc, NULL);
+    CHECK(rc == 0 && doc.nparas == 2, "tt micro splits lines into paragraphs");
+    doc_free(&doc);
+    item_free(&micro);
+
+    /* 头条文章正文 */
+    json = read_fixture("tt_article.html");
+    Item art;
+    memset(&art, 0, sizeof(art));
+    art.title = xstrdup("手机为啥卖不动了");
+    art.source = xstrdup("钛媒体");
+    art.time_text = xstrdup("12-24 10:00");
+    err = NULL;
+    rc = text_parse_toutiao_article(json, &art, &doc, &err);
+    CHECK(rc == 0 && doc.nparas >= 1, "tt article parses paragraphs");
+    {
+        int bad = 0;
+        for (int i = 0; i < doc.nparas; i++) {
+            if (strstr(doc.paras[i], "去听全文")) bad++;
+        }
+        CHECK(bad == 0, "tt article removes 去听全文 chrome");
+        CHECK(doc.title && !strstr(doc.title, "今日头条"), "tt article title strips suffix");
+    }
+    doc_free(&doc);
+    free(json);
+    item_free(&art);
+
+    /* 热榜话题聚合 */
+    char *header = read_fixture("tt_topic.json");
+    char *feed = read_fixture("tt_feed.json");
+    Item topic;
+    memset(&topic, 0, sizeof(topic));
+    topic.title = xstrdup("列表里的标题");
+    topic.cluster = xstrdup("7722761928359022122");
+    err = NULL;
+    rc = text_parse_toutiao_topic(header, strlen(header), feed, strlen(feed), &topic, &doc, &err);
+    CHECK(rc == 0, "tt topic parses");
+    CHECK(doc.nparas > 0, "tt topic has posts");
+    CHECK(doc.title && strlen(doc.title) > 0, "tt topic title from header");
+    CHECK(doc.nparas > 0 && strstr(doc.paras[0], "· 微头条 1/") != NULL, "tt topic post header");
+    doc_free(&doc);
+    free(header);
+    free(feed);
+    item_free(&topic);
+}
+
+static void test_feeds_table(void) {
+    int n = 0;
+    const Feed *qq = sources_qq_feeds(&n);
+    CHECK(n == 27 && strcmp(qq[0].key, "qq_board") == 0, "27 qq feeds including board");
+    const Feed *tt = sources_tt_feeds(&n);
+    CHECK(n == 26 && strcmp(tt[0].key, "tt_board") == 0, "26 tt feeds including board");
+    const Feed *qs = sources_qq_sections(&n);
+    CHECK(n == 26, "26 qq sections");
+    const Feed *ts = sources_tt_sections(&n);
+    CHECK(n == 25, "25 tt sections");
+    CHECK(sources_find("tt_hot") && strcmp(sources_find("tt_hot")->title, "今日头条 · 热点") == 0,
+          "tt_hot resolves to channel not board");
+    CHECK(sources_find("qq_nope") == NULL, "unknown feed key");
+
+    /* 全部板块 key 唯一、标题不重复、板块顺序与 feeds 表一致 */
+    int dup = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            if (i == j) continue;
+            if (strcmp(qs[i].key, qs[j].key) == 0 || strcmp(qs[i].title, qs[j].title) == 0) dup++;
+            if (strcmp(ts[i].key, ts[j].key) == 0 || strcmp(ts[i].title, ts[j].title) == 0) dup++;
+        }
+    }
+    CHECK(dup == 0, "section keys and titles unique");
+    CHECK(strcmp(qs[0].key, qq[1].key) == 0 && strcmp(ts[0].key, tt[1].key) == 0,
+          "sections start right after board feed");
+
+    /* 腾讯 getPCList 板块：请求走 getPCList，首页 forward=2，翻页 forward=1，带 is_local_chlid */
+    const Feed *hist = sources_find("qq_history");
+    CHECK(hist && hist->mode == FEED_QQ_PC && strcmp(hist->channel, "news_news_history") == 0,
+          "qq_history uses getPCList mode");
+    HttpRequest req;
+    Cursor cur;
+    memset(&cur, 0, sizeof(cur));
+    sources_build_request(hist, &cur, &req);
+    CHECK(strcmp(req.method, "POST") == 0 &&
+              strcmp(req.url, "https://i.news.qq.com/web_feed/getPCList") == 0,
+          "qq pc request url");
+    CHECK(strstr(req.body, "\"channel_id\":\"news_news_history\"") != NULL, "qq pc body channel");
+    CHECK(strstr(req.body, "\"forward\":\"2\"") != NULL, "qq pc first page forward=2");
+    CHECK(strstr(req.body, "\"is_local_chlid\":\"0\"") != NULL, "qq pc body is_local_chlid");
+    CHECK(strstr(req.body, "\"flush_num\":1") != NULL, "qq pc first page flush_num=1");
+    cur.valid = 1;
+    cur.page = 2;
+    sources_build_request(hist, &cur, &req);
+    CHECK(strstr(req.body, "\"forward\":\"1\"") != NULL && strstr(req.body, "\"flush_num\":2") != NULL,
+          "qq pc next page forward=1 flush_num=2");
+    /* getHotModuleList 板块仍走原接口、始终 forward=2 */
+    const Feed *top = sources_find("qq_top");
+    CHECK(top && top->mode == FEED_QQ_CHANNEL, "qq_top keeps hot module mode");
+    sources_build_request(top, &cur, &req);
+    CHECK(strcmp(req.url, "https://i.news.qq.com/web_feed/getHotModuleList") == 0 &&
+              strstr(req.body, "\"forward\":\"2\"") != NULL &&
+              strstr(req.body, "\"is_local_chlid\"") == NULL,
+          "qq hot module request unchanged");
+    /* 头条新板块走 v88 频道接口 */
+    const Feed *home = sources_find("tt_home");
+    CHECK(home && home->mode == FEED_TT_CHANNEL && strcmp(home->channel, "news_home") == 0,
+          "tt_home category");
+    sources_build_request(home, &cur, &req);
+    CHECK(strstr(req.url, "category=news_home") != NULL, "tt_home request category");
+
+    /* getPCList 只有前两页有效：第 1 页 has_more=1，第 2 页 has_more 清零，避免「加载更多」卡住 */
+    {
+        char *fixture = read_fixture("qq_channel_tech.json");
+        ItemList out;
+        itemlist_init(&out);
+        Cursor nc;
+        int hm = -1;
+        char *err = NULL;
+        Cursor c1;
+        memset(&c1, 0, sizeof(c1));
+        int rc = sources_parse_page(hist, fixture, strlen(fixture), &c1, &out, &nc, &hm, &err);
+        CHECK(rc == 0 && hm == 1 && nc.valid && nc.page == 2, "qq pc page 1 allows load more");
+        Cursor c2 = nc;
+        ItemList out2;
+        itemlist_init(&out2);
+        hm = -1;
+        rc = sources_parse_page(hist, fixture, strlen(fixture), &c2, &out2, &nc, &hm, &err);
+        CHECK(rc == 0 && hm == 0 && out2.n > 0, "qq pc page 2 stops load more");
+        /* 普通 getHotModuleList 板块第 2 页仍允许继续加载 */
+        const Feed *top2 = sources_find("qq_top");
+        hm = -1;
+        rc = sources_parse_page(top2, fixture, strlen(fixture), &c2, &out2, &nc, &hm, &err);
+        CHECK(rc == 0 && hm == 1, "qq hot module page 2 keeps load more");
+        itemlist_free(&out);
+        itemlist_free(&out2);
+        free(err);
+        free(fixture);
+    }
+}
+
+int main(void) {
+    setenv("TZ", "Asia/Shanghai", 1);
+    tzset();
+    test_json();
+    test_text_helpers();
+    test_qq();
+    test_toutiao();
+    test_feeds_table();
+    printf("\n%d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+}

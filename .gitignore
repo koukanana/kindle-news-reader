@@ -1,0 +1,16 @@
+# 构建产物
+/build/
+/dist/
+/preview/
+*.o
+*.a
+*.out
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
