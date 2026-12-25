@@ -1,8 +1,8 @@
 /* Kindle 显示输出：/dev/fb0 写入 + FBInk CLI 刷新
  *
  * 思路参照 Isword-weread 等原生 Kindle 应用：直接写 Linux framebuffer，
- * 再用 FBInk 请求 eInk 控制器刷新（整屏 GC16+flash；翻页用 DU 快刷，
- * 每 10 次局部快刷插入一次 GC16 清理残影）。没有 FBInk 时仍会写入帧缓冲，
+ * 再用 FBInk 请求 eInk 控制器刷新（应用内跳转/翻页用 REAGL 无闪整屏重绘，
+ * 待机唤醒用 GC16+flash 整屏闪刷）。没有 FBInk 时仍会写入帧缓冲，
  * 但墨水屏不会立即刷新（首次失败时在 stderr 提示一次）。
  */
 #define _POSIX_C_SOURCE 200809L
@@ -159,11 +159,12 @@ static void fb_copy(FBDev *fb, const Canvas *c) {
  *
  * 波形选择（真机 PW4 验证）：
  * - 翻页等局部变化此前用 DU 无闪刷新，但 FBInk 在 PW4 上 DU 整屏 `-s` 实际不更新画面
- *   （返回 0 但屏幕无变化）。NiLuJe 说明只有 GCn 系列波形会无条件重绘区域内全部像素，
- *   因此默认改用 GC16（不闪，整屏重绘，约 0.4s）；可用环境变量 NEWSREADER_PAGE_MODE
- *   换 GL16（更快）等，NEWSREADER_FULL_MODE 调整换屏刷新波形。
- * - 应用内跳转/翻页/弹层一律不带 -f 黑闪（GC16 整屏重绘即可清残影），避免每次点击黑屏闪屏；
- *   只有启动首帧与待机唤醒（full=1）保留带闪 GC16，用于彻底清掉唤醒白屏/旧残影。
+ *   （返回 0 但屏幕无变化）。GC16 即使不带 -f 也是整屏黑白闪刷波形，体感仍会闪屏；
+ *   PW4（Rex）支持 REAGL：整屏重绘、带残影补偿、不产生 GC16 那种黑白闪，
+ *   因此应用内所有无闪刷新默认改用 REAGL；可用环境变量 NEWSREADER_PAGE_MODE
+ *   换 GL16 / GC16 等，NEWSREADER_FULL_MODE 调整待机唤醒的整屏刷新波形。
+ * - 应用内跳转（含启动首帧）/翻页/弹层一律不带 -f 黑闪，也不使用整屏闪刷波形；
+ *   只有待机唤醒（full=1）保留带闪 GC16，用于彻底清掉唤醒白屏/旧残影。
  */
 static void fb_refresh(FBDev *fb, const char *mode, int flash) {
     if (!fb->fbink) return;
@@ -216,11 +217,7 @@ void fb_present(void *ctx, Canvas *c, int full) {
         fb_refresh(fb, env_mode("NEWSREADER_FULL_MODE", "GC16"), 1);
     } else {
         fb->partials++;
-        if (fb->partials % 10 == 0) {
-            /* 每 10 次交互做一次不带 -f 的 GC16 整屏重绘，清残影但不黑闪 */
-            fb_refresh(fb, "GC16", 0);
-        } else {
-            fb_refresh(fb, env_mode("NEWSREADER_PAGE_MODE", "GC16"), 0);
-        }
+        /* 每 10 次交互也用同一无闪波形整屏重绘一次，清残影但不黑闪 */
+        fb_refresh(fb, env_mode("NEWSREADER_PAGE_MODE", "REAGL"), 0);
     }
 }

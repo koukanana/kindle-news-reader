@@ -432,7 +432,7 @@ int main(int argc, char **argv) {
     CHECK(app.screen == SCREEN_HOME, "启动进入书架");
     CHECK(app.offline.n == 0, "初始无离线文章");
     CHECK(pc.frames == 1, "启动渲染一帧");
-    CHECK(pc.full_frames == 1 && pc.last_full == 1, "启动首帧做一次整屏刷新");
+    CHECK(pc.full_frames == 0 && pc.last_full == 0, "启动首帧不做整屏带闪刷新");
     CHECK(app.items.n == 0 && app.list_title == NULL && app.feed == NULL,
           "启动时列表缓存为空（进入热榜/板块必重新请求）");
     CHECK(fake.requests == 0, "启动不预取网络，进入热榜/板块时请求");
@@ -441,7 +441,7 @@ int main(int argc, char **argv) {
     /* 1. 腾讯新闻热榜 -> 目录（每页 10 条）-> 第 10 条 -> 返回 -> 第一篇 */
     tap_u(&app, &pc, "list_qq_hot", 300, 198);
     CHECK(app.screen == SCREEN_LIST, "热榜进入目录");
-    CHECK(pc.last_full == 0 && pc.full_frames == 1, "应用内进入目录不触发整屏带闪刷新");
+    CHECK(pc.last_full == 0 && pc.full_frames == 0, "应用内进入目录不触发整屏带闪刷新");
     CHECK(fake.n_qqrank == 1 && fake.n_qqch == 0, "进入腾讯热榜发起 1 次热榜请求");
     CHECK(app.items.n == 50, "热榜 50 条");
     CHECK(app.has_more == 0, "热榜无更多");
@@ -452,7 +452,7 @@ int main(int argc, char **argv) {
     /* 一页内第 10 条可点开（证明 10 条都在本页可点区） */
     tap_u(&app, &pc, "reader_qq_10", 300, row_center_y(&app, 9));
     CHECK(app.screen == SCREEN_READER && app.reader_index == 9, "点击第 10 条打开第 10 篇");
-    CHECK(pc.last_full == 0 && pc.full_frames == 1, "打开文章及加载弹层不触发整屏带闪刷新");
+    CHECK(pc.last_full == 0 && pc.full_frames == 0, "打开文章及加载弹层不触发整屏带闪刷新");
     CHECK(app.rdoc.nparas > 0, "第 10 篇正文有内容");
     tap_u(&app, &pc, "list_back_from_10", 80, 30);
     CHECK(app.screen == SCREEN_LIST && app.list_page == 0, "返回目录仍在第 1 页");
@@ -959,8 +959,8 @@ int main(int argc, char **argv) {
     tap_u(&app, &pc, "home_after_error", 300, 450);
     CHECK(app.modal == 0 && app.screen == SCREEN_HOME, "点按关闭错误弹层");
     fake.fail_all = 0;
-    CHECK(pc.full_frames == 1 && pc.last_full == 0,
-          "应用内全部跳转/翻页/设置面板/弹层均不触发整屏带闪刷新");
+    CHECK(pc.full_frames == 0 && pc.last_full == 0,
+          "启动及全部应用内跳转/翻页/设置面板/弹层均不触发整屏带闪刷新");
 
     /* 11. 字号设置持久化：新实例读取同一 home 下的 settings.txt（越界/非档位值取最近预设档） */
     {

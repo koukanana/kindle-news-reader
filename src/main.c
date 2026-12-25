@@ -115,7 +115,7 @@ static void cb_present(void *ctx, Canvas *c, int full) {
     long long t1 = mono_ms();
     p->frames++;
     if (p->frames == 1 && g_t_start > 0) {
-        fprintf(stderr, "newsreader: 首帧完成，启动耗时 %lld ms（含首次整屏刷新）\n",
+        fprintf(stderr, "newsreader: 首帧完成，启动耗时 %lld ms（含首帧绘制与刷新）\n",
                 mono_ms() - g_t_start);
     }
     if (p->shot_dir && *p->shot_dir && p->frames <= p->shot_max) {

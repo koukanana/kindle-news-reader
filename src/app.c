@@ -1964,7 +1964,7 @@ void app_init(App *a, int w, int h, Font *font, const char *home, FetchFn fetch,
     font_catalog_init(&a->font_catalog);
     a->screen = SCREEN_HOME;
     a->modal = 0;
-    a->need_full = 1;
+    a->need_full = 0;
     a->reader_index = -1;
     a->panel_hit_start = -1;
     itemlist_init(&a->items);
@@ -2006,7 +2006,8 @@ void app_start(App *a) {
     free(a->modal_text);
     a->modal_text = NULL;
     toast_clear(a);
-    a->need_full = 1;
+    /* 启动首帧也不做整屏带闪刷新：书架用无闪 REAGL 整屏重绘即可 */
+    a->need_full = 0;
     app_render(a);
 }
 
