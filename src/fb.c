@@ -162,7 +162,8 @@ static void fb_copy(FBDev *fb, const Canvas *c) {
  *   （返回 0 但屏幕无变化）。NiLuJe 说明只有 GCn 系列波形会无条件重绘区域内全部像素，
  *   因此默认改用 GC16（不闪，整屏重绘，约 0.4s）；可用环境变量 NEWSREADER_PAGE_MODE
  *   换 GL16（更快）等，NEWSREADER_FULL_MODE 调整换屏刷新波形。
- * - 换屏（full=1）与每 10 次翻页后做一次带 -f 黑闪的 GC16，清残影。
+ * - 应用内跳转/翻页/弹层一律不带 -f 黑闪（GC16 整屏重绘即可清残影），避免每次点击黑屏闪屏；
+ *   只有启动首帧与待机唤醒（full=1）保留带闪 GC16，用于彻底清掉唤醒白屏/旧残影。
  */
 static void fb_refresh(FBDev *fb, const char *mode, int flash) {
     if (!fb->fbink) return;
@@ -216,8 +217,8 @@ void fb_present(void *ctx, Canvas *c, int full) {
     } else {
         fb->partials++;
         if (fb->partials % 10 == 0) {
-            /* 每 10 次翻页做一次带黑闪的 GC16，彻底清残影 */
-            fb_refresh(fb, "GC16", 1);
+            /* 每 10 次交互做一次不带 -f 的 GC16 整屏重绘，清残影但不黑闪 */
+            fb_refresh(fb, "GC16", 0);
         } else {
             fb_refresh(fb, env_mode("NEWSREADER_PAGE_MODE", "GC16"), 0);
         }

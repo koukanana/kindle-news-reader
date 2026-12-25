@@ -1,10 +1,10 @@
 # 新闻 · Kindle 原生新闻阅读器
 
-> kindle-news-reader v1.1.8 —— 越狱 Kindle 上的纯 C 新闻客户端。不跑 KOReader、不跑 Android、不用 WebView，直接运行在 Kindle 的 Linux 用户态：自己写帧缓冲、自己排字分页、自己读触摸和按键，内置 HTTPS 与离线存储。
+> kindle-news-reader v1.1.9 —— 越狱 Kindle 上的纯 C 新闻客户端。不跑 KOReader、不跑 Android、不用 WebView，直接运行在 Kindle 的 Linux 用户态：自己写帧缓冲、自己排字分页、自己读触摸和按键，内置 HTTPS 与离线存储。
 
 把腾讯新闻、今日头条的**热榜、板块（共 51 个）与正文**搬进 Kindle 墨水屏，交互节奏参照微信读书 Kindle 版：**书架 → 板块 → 目录 → 阅读页**，点按、左右滑、物理翻页键都能用。
 
-v1.1 新增：**字体选择**（内置思源黑体 + Kindle 系统字体库 + 字体文件夹，可切换、记住、缺字自动回退）、**刷新机制**（每次进热榜/板块都重新请求、启动即清空旧列表）、**待机唤醒**（唤醒后回到书架并整屏刷新，不再白屏）；v1.1.1 起菜单「上一篇 / 下一篇」直接**切换文章**（翻页用点正文、左右滑或物理翻页键）；v1.1.6 修复目录页更新时间显示成 UTC（19 点）的问题，改为设备本地时间并支持点右上角直接刷新；v1.1.7 热榜条目改用与腾讯热点榜一致的 hotEvent.title 词条标题（此前误用文章长标题，逐条核对会对不上），目录页停留超过 10 分钟自动静默刷新，并修正带分钟偏移的时区解析；v1.1.8 新增阅读**字体粗细**（细 / 常规 / 中粗 / 粗 / 特粗 五档），并把**字体、字号、粗细**合并进同一个「字体设置」面板（三个标签页），三项设置即时生效、统一持久化。
+v1.1 新增：**字体选择**（内置思源黑体 + Kindle 系统字体库 + 字体文件夹，可切换、记住、缺字自动回退）、**刷新机制**（每次进热榜/板块都重新请求、启动即清空旧列表）、**待机唤醒**（唤醒后回到书架并整屏刷新，不再白屏）；v1.1.1 起菜单「上一篇 / 下一篇」直接**切换文章**（翻页用点正文、左右滑或物理翻页键）；v1.1.6 修复目录页更新时间显示成 UTC（19 点）的问题，改为设备本地时间并支持点右上角直接刷新；v1.1.7 热榜条目改用与腾讯热点榜一致的 hotEvent.title 词条标题（此前误用文章长标题，逐条核对会对不上），目录页停留超过 10 分钟自动静默刷新，并修正带分钟偏移的时区解析；v1.1.8 新增阅读**字体粗细**（细 / 常规 / 中粗 / 粗 / 特粗 五档），并把**字体、字号、粗细**合并进同一个「字体设置」面板（三个标签页），三项设置即时生效、统一持久化；v1.1.9 去掉应用内跳转/翻页/弹层的整屏带闪刷新，改为无闪 GC16 重绘，不再每点一次黑屏闪一次（仅启动首帧与待机唤醒保留整屏带闪刷新）。
 
 <p align="center">
   <img src="docs/screenshots/home.png" width="215" alt="书架">
@@ -76,13 +76,13 @@ v1.1 新增：**字体选择**（内置思源黑体 + Kindle 系统字体库 + �
 ```
 
 - **直写 `/dev/fb0`**：mmap 帧缓冲，支持 8bpp 灰度以及 16/32bpp。
-- **墨屏刷新走 FBInk CLI**：换屏（整屏重绘）用 `GC16 + -f` 闪刷；翻页用**无闪 `GC16`**，每 10 次翻页插一次带 `-f` 的 `GC16` 清残影（PW4 真机上 `DU` 整屏 `-s` 不会更新画面，所以不用）。
+- **墨屏刷新走 FBInk CLI**：应用内所有跳转、翻页、设置面板、弹层、加载遮罩全部用**无闪 `GC16`** 整屏重绘（每 10 次交互插一次不带 `-f` 的 `GC16` 清残影，不黑闪）；只有**启动首帧**与**待机唤醒**用 `GC16 + -f` 整屏带闪刷新，彻底清掉旧画面/唤醒白屏（PW4 真机上 `DU` 整屏 `-s` 不会更新画面，所以不用）。
 - **零运行时依赖**：静态 ARM 可执行文件（仅 libc/libm）+ 随包字体；内置 mbedtls 3.6.2 HTTPS 客户端与 Mozilla CA 根证书，设备没有 `curl` 也能联网。
 - **预分页**：打开文章时一次性切页（标题/元信息/分隔线/导读/段落 → `RPage` 数组），翻页零重排、零网络；改字号、粗细或字体才重排一次并保留阅读位置。
 
 ## 安装（预编译包）
 
-下载 [Releases](https://github.com/koukanana/kindle-news-reader/releases) 里最新的 `newsreader-kindle-v1.1.8.zip` 并解压，得到：
+下载 [Releases](https://github.com/koukanana/kindle-news-reader/releases) 里最新的 `newsreader-kindle-v1.1.9.zip` 并解压，得到：
 
 ```
 newsreader/                → 拷到 Kindle 根目录 /mnt/us/newsreader/
@@ -118,7 +118,7 @@ tail -f /mnt/us/newsreader/data/run.log   # 日志：屏幕规格、fbink 路径
 | `NEWSREADER_FB_DEV` | 帧缓冲设备（默认 `/dev/fb0`） |
 | `NEWSREADER_FBINK` | `fbink` 可执行文件路径（默认自动查找） |
 | `NEWSREADER_PAGE_MODE` | 翻页刷新波形，默认 `GC16`（不闪整屏重绘）；可试 `REAGL` / `GL16` / `GC16_FAST`（支持度因机型而异） |
-| `NEWSREADER_FULL_MODE` | 换屏刷新波形，默认 `GC16`（配合 `-f` 闪刷） |
+| `NEWSREADER_FULL_MODE` | 启动首帧/待机唤醒的整屏刷新波形，默认 `GC16`（配合 `-f` 闪刷；应用内跳转不使用） |
 | `NEWSREADER_TOUCH_SWAP=1` | 触摸 X/Y 对调（触摸轴与显示方向不一致时用） |
 | `NEWSREADER_TOUCH_INV_X=1` / `NEWSREADER_TOUCH_INV_Y=1` | 反转触摸 X / Y 轴 |
 | `NEWSREADER_SHOT_DIR` / `NEWSREADER_SHOT_MAX` | 排障用逐帧截图目录与上限（默认关闭，开启后每帧约多 150ms） |
@@ -166,16 +166,16 @@ sh scripts/deploy_usb.sh                 # 默认 /Volumes/Kindle（macOS），�
 无需 Kindle，直接在本机跑：
 
 ```sh
-make test          # test_core（274 条断言）+ test_scripts（脚本行为 14 条）+ preview（210 条断言，输出 82 帧 800×1200 PNG 到 preview/）
+make test          # test_core（274 条断言）+ test_scripts（脚本行为 14 条）+ preview（214 条断言，输出 82 帧 800×1200 PNG 到 preview/）
 make test-san      # 同上，开启 AddressSanitizer + UBSan
 make preview       # 只重新生成预览截图
 make live-check    # 联网冒烟：用内置 HTTPS 客户端走真实接口（腾讯热榜/频道/正文、头条热榜/频道/正文/微头条/话题）
 make syntax-check  # 用 tests/stub 里的最小 Linux 头文件桩检查平台层 fb.c / input.c / main.c
 ```
 
-`tests/preview.c` 用夹具假网络（按 URL/请求体路由到 `tests/fixtures/`）驱动真实状态机：书架 → 腾讯热榜（目录每页 10 条、第 10 条可点开）→ 阅读 → `⋯` 菜单开/关/点外关闭/返回键关闭 → **统一「字体设置」面板**：字号标签 80%/60%/150%/100% 连续调整与重排保位置、面板内切到粗细标签验证 细/常规/中粗/粗/特粗 五档即时生效与排版、切到字体标签（分页 10 条/页、内置项、跳过 Bold 变体、翻页、切到 SampleSong 并保位、切回内置、字体丢失回退）、`reader_font`/`reader_weight`/`reader_font_path` 落盘与重启读取 → **重进热榜/板块重新请求并显示新内容** → 菜单上一篇/下一篇直接切换文章（非末页也不翻页）与点按、滑动翻页 → 重新请求带唯一 `_t` 与 no-cache、目录记录本机 HH:MM:SS 更新时间、点右上角立即刷新 → 保存离线 → 离线重开 → 腾讯板块翻 3 页并点开「历史」→ 头条板块翻 3 页 → 头条财经 → 加载更多 / 滑动翻页 → 微头条 → 头条热榜话题聚合 → **待机唤醒回书架并整屏刷新** → 断网错误弹层 → 返回键退出。
+`tests/preview.c` 用夹具假网络（按 URL/请求体路由到 `tests/fixtures/`）驱动真实状态机：书架 → 腾讯热榜（目录每页 10 条、第 10 条可点开）→ 阅读 → `⋯` 菜单开/关/点外关闭/返回键关闭 → **统一「字体设置」面板**：字号标签 80%/60%/150%/100% 连续调整与重排保位置、面板内切到粗细标签验证 细/常规/中粗/粗/特粗 五档即时生效与排版、切到字体标签（分页 10 条/页、内置项、跳过 Bold 变体、翻页、切到 SampleSong 并保位、切回内置、字体丢失回退）、`reader_font`/`reader_weight`/`reader_font_path` 落盘与重启读取 → **重进热榜/板块重新请求并显示新内容** → 菜单上一篇/下一篇直接切换文章（非末页也不翻页）与点按、滑动翻页 → 重新请求带唯一 `_t` 与 no-cache、目录记录本机 HH:MM:SS 更新时间、点右上角立即刷新 → 保存离线 → 离线重开 → 腾讯板块翻 3 页并点开「历史」→ 头条板块翻 3 页 → 头条财经 → 加载更多 / 滑动翻页 → 微头条 → 头条热榜话题聚合 → **断言应用内所有跳转/翻页/设置/弹层 `full=0`（不带闪），仅启动首帧与待机唤醒 `full=1`** → 断网错误弹层 → 返回键退出。
 
-当前状态：`test_core 274 passed, 0 failed`；`scripts 14 passed, 0 failed`；`preview 210 passed, 0 failed`（82 帧）；ASan/UBSan 无报错无泄漏。
+当前状态：`test_core 274 passed, 0 failed`；`scripts 14 passed, 0 failed`；`preview 214 passed, 0 failed`（82 帧）；ASan/UBSan 无报错无泄漏。
 
 `tests/test_scripts.sh` 在临时目录用替换了路径的启动/停止脚本副本 + 假二进制运行（`NEWSREADER_PROC` 指向伪 `/proc` 供宿主机模拟），验证：pid 文件指向无关进程（PID 复用）时绝不误杀、真旧实例先结束后再启动、停止脚本只杀本程序，书库入口（前台）与 KUAL 入口（后台）两条路线一致。
 
@@ -236,7 +236,7 @@ make syntax-check  # 用 tests/stub 里的最小 Linux 头文件桩检查平台�
 ├── tests/
 │   ├── test_core.c           # 274 条解析/存储/工具/板块表/字体目录/粗细字形/全量请求防缓存断言
 │   ├── test_scripts.sh       # 启动/停止脚本行为测试（旧实例、过期 pid、误杀防护）
-│   ├── preview.c             # 假网络驱动全流程，210 条断言 + 82 帧 PNG
+│   ├── preview.c             # 假网络驱动全流程，214 条断言 + 82 帧 PNG
 │   ├── fixtures/             # 公开接口响应样本
 │   └── stub/linux/           # 宿主机语法检查用的最小 Linux 头文件桩
 ├── tools/

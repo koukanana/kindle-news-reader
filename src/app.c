@@ -59,7 +59,7 @@ static void modal_set(App *a, int modal, const char *fmt, va_list ap) {
     free(a->modal_text);
     a->modal_text = xstrdup(buf);
     a->modal = modal;
-    a->need_full = 1;
+    a->need_full = 0;
 }
 
 static void modal_loading(App *a, const char *fmt, ...) {
@@ -80,7 +80,7 @@ static void modal_close(App *a) {
     a->modal = 0;
     free(a->modal_text);
     a->modal_text = NULL;
-    a->need_full = 1;
+    a->need_full = 0;
 }
 
 static void add_hit_px(App *a, int x, int y, int w, int h, int action, int arg) {
@@ -985,7 +985,7 @@ static void open_offline_list(App *a) {
     a->has_more = 0;
     a->list_page = 0;
     a->screen = SCREEN_LIST;
-    a->need_full = 1;
+    a->need_full = 0;
     app_render(a);
 }
 
@@ -998,11 +998,11 @@ static void go_back(App *a) {
     }
     if (a->screen == SCREEN_READER) {
         a->screen = SCREEN_LIST;
-        a->need_full = 1;
+        a->need_full = 0;
         app_render(a);
     } else if (a->screen == SCREEN_LIST || a->screen == SCREEN_CHANNELS) {
         a->screen = SCREEN_HOME;
-        a->need_full = 1;
+        a->need_full = 0;
         app_render(a);
     } else {
         a->quit = 1;
@@ -1029,7 +1029,7 @@ static void app_dispatch(App *a, int action, int arg) {
             a->channels_tab = arg == 1 ? 1 : 0;
             a->channels_page = 0;
             a->screen = SCREEN_CHANNELS;
-            a->need_full = 1;
+            a->need_full = 0;
             app_render(a);
             return;
         case ACT_CHANNELS_TAB:
@@ -1037,7 +1037,7 @@ static void app_dispatch(App *a, int action, int arg) {
                 a->channels_tab = arg == 1 ? 1 : 0;
                 a->channels_page = 0;
             }
-            a->need_full = 1;
+            a->need_full = 0;
             app_render(a);
             return;
         case ACT_CHANNELS_PREV:
@@ -1053,7 +1053,7 @@ static void app_dispatch(App *a, int action, int arg) {
             if (action == ACT_CHANNELS_NEXT && p < pages - 1) p++;
             if (p != a->channels_page) {
                 a->channels_page = p;
-                a->need_full = 1;
+                a->need_full = 0;
             }
             app_render(a);
             return;
@@ -1069,7 +1069,7 @@ static void app_dispatch(App *a, int action, int arg) {
             if (action == ACT_LIST_NEXT && p < pages - 1) p++;
             if (p != a->list_page) {
                 a->list_page = p;
-                a->need_full = 1;
+                a->need_full = 0;
             }
             app_render(a);
             return;
@@ -2178,7 +2178,7 @@ void app_swipe(App *a, int x0, int y0, int x1, int y1) {
         if (p >= pages) p = pages - 1;
         if (p != a->list_page) {
             a->list_page = p;
-            a->need_full = 1;
+            a->need_full = 0;
             app_render(a);
         } else if (had_toast) {
             app_render(a);
@@ -2197,7 +2197,7 @@ void app_swipe(App *a, int x0, int y0, int x1, int y1) {
         if (p >= pages) p = pages - 1;
         if (p != a->channels_page) {
             a->channels_page = p;
-            a->need_full = 1;
+            a->need_full = 0;
             app_render(a);
         } else if (had_toast) {
             app_render(a);
