@@ -599,6 +599,21 @@ static void test_request_no_cache(void) {
           "tt topic requests no-cache");
 }
 
+static void test_wake_detection(void) {
+    /* 正常 500ms 循环：三钟同步递增，不判唤醒 */
+    CHECK(wake_from_suspend(500, 500, 500) == 0, "正常循环不触发待机唤醒");
+    /* 真待机 10s：BOOTTIME 与 REALTIME 都比 MONOTONIC 多走 10s */
+    CHECK(wake_from_suspend(10500, 500, 10100) == 1, "真待机唤醒：boottime/realtime 同步多走 >2s");
+    /* PW4 vDSO BOOTTIME 异常跳变 +4295ms：realtime 正常，不判唤醒 */
+    CHECK(wake_from_suspend(4795, 500, 500) == 0, "单 BOOTTIME 跳变 4295ms 不误判为唤醒");
+    /* realtime 校时跳变也不算 */
+    CHECK(wake_from_suspend(500, 500, 9500) == 0, "单 REALTIME 跳变不误判为唤醒");
+    /* 两钟差过大（其中一个异常）不算 */
+    CHECK(wake_from_suspend(10500, 500, 7500) == 0, "boottime/realtime 差值过大不判唤醒");
+    /* 小于 2s 的短暂挂起不触发 */
+    CHECK(wake_from_suspend(2500, 500, 2500) == 0, "不足 2s 的挂起不触发唤醒");
+}
+
 int main(void) {
     setenv("TZ", "Asia/Shanghai", 1);
     tzset();
@@ -609,6 +624,7 @@ int main(void) {
     test_feeds_table();
     test_font_catalog();
     test_request_no_cache();
+    test_wake_detection();
     printf("\n%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

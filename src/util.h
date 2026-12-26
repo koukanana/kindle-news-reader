@@ -45,4 +45,9 @@ int mkdir_p(const char *path);
 char *path_join(const char *a, const char *b);
 char *dir_name(const char *path);
 
+/* 待机唤醒判定：db/dm/dr 分别为 BOOTTIME / MONOTONIC / REALTIME 的递增毫秒数。
+ * 真待机时 BOOTTIME 与 REALTIME 都比 MONOTONIC 多走几乎相同的时长（>2s）；
+ * 单个时钟异常跳变不算，避免误判导致闪回书架。 */
+int wake_from_suspend(long long db, long long dm, long long dr);
+
 #endif

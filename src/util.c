@@ -363,3 +363,11 @@ char *dir_name(const char *path) {
     if (slash == path) return xstrdup("/");
     return xstrndup(path, (size_t)(slash - path));
 }
+
+int wake_from_suspend(long long db, long long dm, long long dr) {
+    long long sb = db - dm; /* BOOTTIME 额外走过的时长（≈ 休眠时长） */
+    long long sr = dr - dm; /* REALTIME 额外走过的时长（≈ 休眠时长） */
+    if (sb <= 2000 || sr <= 2000) return 0;
+    long long diff = sr - sb;
+    return diff > -1000 && diff < 1000;
+}

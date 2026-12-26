@@ -21,6 +21,9 @@
 #include <sys/file.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 static volatile sig_atomic_t g_stop = 0;
 static long long g_t_start = 0;
@@ -48,18 +51,26 @@ typedef struct {
 #define CLOCK_BOOTTIME 7 /* 老 libc 头文件没有时用 Linux 通用编号；不支持则 clock_gettime 失败后自动跳过检测 */
 #endif
 
-static long long mono_ms(void) {
+/* 统一读取时钟毫秒值。Linux 上强制走 clock_gettime 系统调用，绕开 vDSO：
+ * PW4（内核 4.1）的 vDSO CLOCK_BOOTTIME 会周期性跳变约 4295ms（2^32 ns 量级），
+ * 曾被误判为"待机唤醒"，导致浏览目录时不断闪回书架并整屏闪刷。 */
+static long long clock_ms(clockid_t clk) {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+#if defined(__linux__) && defined(SYS_clock_gettime)
+    if (syscall(SYS_clock_gettime, (long)clk, &ts) != 0) return -1;
+#else
+    if (clock_gettime(clk, &ts) != 0) return -1;
+#endif
     return (long long)ts.tv_sec * 1000 + (long long)(ts.tv_nsec / 1000000);
 }
 
-/* 含休眠时间的时钟（CLOCK_MONOTONIC 在待机期间暂停，BOOTTIME 继续走） */
-static long long boot_ms(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) return -1;
-    return (long long)ts.tv_sec * 1000 + (long long)(ts.tv_nsec / 1000000);
+static long long mono_ms(void) {
+    long long t = clock_ms(CLOCK_MONOTONIC);
+    return t < 0 ? 0 : t;
 }
+
+/* 含休眠时间的时钟（CLOCK_MONOTONIC 在待机期间暂停，BOOTTIME 继续走） */
+static long long boot_ms(void) { return clock_ms(CLOCK_BOOTTIME); }
 
 /* 单实例锁：避免两次点按/并发启动出现两个进程同时读触摸、画同一块屏，
  * 也避免旧进程还在退出收尾时新进程抢屏。锁文件优先放 /tmp（tmpfs 支持 flock，
@@ -270,6 +281,7 @@ int main(int argc, char **argv) {
      * 休眠期间 MONOTONIC 停走而 BOOTTIME 继续，两者差值突然变大（> 2s）即为从待机恢复。 */
     long long prev_boot = boot_ms();
     long long prev_mono = mono_ms();
+    long long prev_real = clock_ms(CLOCK_REALTIME);
     if (prev_boot < 0) fprintf(stderr, "newsreader: CLOCK_BOOTTIME 不可用，待机唤醒检测关闭\n");
     while (!app.quit && !g_stop) {
         int prc = input_poll(input, 500, &app, cb_tap, cb_swipe, cb_key);
@@ -279,17 +291,26 @@ int main(int argc, char **argv) {
         }
         long long nb = boot_ms();
         long long nm = mono_ms();
+        long long nr = clock_ms(CLOCK_REALTIME);
         if (prev_boot > 0 && nb > 0) {
             long long db = nb - prev_boot;
             long long dm = nm - prev_mono;
-            if (db - dm > 2000) {
-                fprintf(stderr, "newsreader: 检测到待机唤醒（休眠约 %lld ms），回到书架并整屏刷新\n",
-                        db - dm);
+            /* realtime 不可用时退化按 boottime 与 monotonic 一致处理 */
+            long long dr = (prev_real > 0 && nr > 0) ? nr - prev_real : dm + (db - dm);
+            long long sb = db - dm, sr = dr - dm;
+            if (wake_from_suspend(db, dm, dr)) {
+                fprintf(stderr,
+                        "newsreader: 检测到待机唤醒（休眠约 %lld ms，realtime 约 %lld ms），回到书架并整屏刷新\n",
+                        sb, sr);
                 app_on_resume(&app);
+            } else if (sb > 2000) {
+                fprintf(stderr, "newsreader: 忽略可疑时钟跳变（boottime +%lld ms，realtime +%lld ms）\n",
+                        sb, sr);
             }
         }
         prev_boot = nb;
         prev_mono = nm;
+        prev_real = nr;
         app_tick(&app);
     }
     fprintf(stderr, "newsreader: 退出 pid=%ld\n", (long)getpid());
