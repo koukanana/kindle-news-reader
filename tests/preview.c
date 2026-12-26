@@ -38,6 +38,13 @@ typedef struct {
     const char *label;
     int last_full;   /* 最近一帧是否整屏刷新 */
     int full_frames; /* 整屏刷新次数 */
+    /* v1.1.12 局部刷新（加载遮罩）校验 */
+    int partial_frames;       /* 局部刷新次数（不受 capture 开关影响） */
+    int partial_dirty_outside; /* 累计「刷新区域外像素与上一帧不一致」的局部帧数（应为 0） */
+    int first_partial_valid, first_px, first_py, first_pw, first_ph; /* 第一次局部刷新的区域 */
+    int last_px, last_py, last_pw, last_ph; /* 最近一次局部刷新区域 */
+    unsigned char *prev_px;   /* 上一帧画布，用于逐像素核对局部刷新区域外是否未变 */
+    int prev_w, prev_h;
 } PreviewCtx;
 
 static int g_pass = 0, g_fail = 0;
@@ -141,17 +148,76 @@ static int fake_fetch(void *vctx, const HttpRequest *req, FetchResp *resp) {
     return 0;
 }
 
-static void present_hook(void *vctx, Canvas *c, int full) {
-    PreviewCtx *pc = (PreviewCtx *)vctx;
-    pc->last_full = full;
-    if (full) pc->full_frames++;
+/* 记录一帧：局部帧先核对「区域外像素与上一帧完全一致」，再更新上一帧快照并写 PNG */
+static void record_frame(PreviewCtx *pc, Canvas *c, int full, int partial, int rx, int ry, int rw,
+                         int rh) {
+    if (partial) {
+        pc->partial_frames++;
+        pc->last_px = rx;
+        pc->last_py = ry;
+        pc->last_pw = rw;
+        pc->last_ph = rh;
+        if (!pc->first_partial_valid) {
+            pc->first_partial_valid = 1;
+            pc->first_px = rx;
+            pc->first_py = ry;
+            pc->first_pw = rw;
+            pc->first_ph = rh;
+        }
+        if (pc->prev_px && pc->prev_w == c->w && pc->prev_h == c->h) {
+            int diff_out = 0;
+            for (int y = 0; y < c->h && !diff_out; y++) {
+                const unsigned char *cur = c->px + (size_t)y * c->w;
+                const unsigned char *old = pc->prev_px + (size_t)y * c->w;
+                int bad = 0, bx = -1;
+                if (y < ry || y >= ry + rh) {
+                    for (int x = 0; x < c->w; x++)
+                        if (cur[x] != old[x]) { bad = 1; bx = x; break; }
+                } else {
+                    for (int x = 0; x < rx && !bad; x++)
+                        if (cur[x] != old[x]) { bad = 1; bx = x; }
+                    for (int x = rx + rw; x < c->w && !bad; x++)
+                        if (cur[x] != old[x]) { bad = 1; bx = x; }
+                }
+                if (bad) {
+                    diff_out = 1;
+                    fprintf(stderr, "  局部帧区域外变化：label=%s rect=(%d,%d,%d,%d) at (%d,%d) %d->%d\n",
+                            pc->label ? pc->label : "screen", rx, ry, rw, rh, bx, y, old[bx], cur[bx]);
+                }
+            }
+            if (diff_out) pc->partial_dirty_outside++;
+        }
+    }
+    if (!pc->prev_px || pc->prev_w != c->w || pc->prev_h != c->h) {
+        free(pc->prev_px);
+        pc->prev_px = (unsigned char *)malloc((size_t)c->w * (size_t)c->h);
+        pc->prev_w = c->w;
+        pc->prev_h = c->h;
+    }
+    if (pc->prev_px) memcpy(pc->prev_px, c->px, (size_t)c->w * (size_t)c->h);
     if (!pc->capture) return;
     pc->frames++;
     char path[1024];
     snprintf(path, sizeof(path), "%s/%02d_%s.png", pc->outdir, ++pc->seq,
              pc->label ? pc->label : "screen");
     canvas_write_png(c, path);
-    printf("  [frame %02d] %s (full=%d)\n", pc->seq, path, full);
+    if (partial) {
+        printf("  [frame %02d] %s (partial=%d,%d,%d,%d)\n", pc->seq, path, rx, ry, rw, rh);
+    } else {
+        printf("  [frame %02d] %s (full=%d)\n", pc->seq, path, full);
+    }
+}
+
+static void present_hook(void *vctx, Canvas *c, int full) {
+    PreviewCtx *pc = (PreviewCtx *)vctx;
+    pc->last_full = full;
+    if (full) pc->full_frames++;
+    record_frame(pc, c, full, 0, 0, 0, 0, 0);
+}
+
+static void present_partial_hook(void *vctx, Canvas *c, int x, int y, int w, int h) {
+    PreviewCtx *pc = (PreviewCtx *)vctx;
+    record_frame(pc, c, 0, 1, x, y, w, h);
 }
 
 static void tap_u(App *a, PreviewCtx *pc, const char *label, float ux, float uy) {
@@ -423,7 +489,9 @@ int main(int argc, char **argv) {
     pc.capture = 1;
 
     DisplayHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
     hooks.present = present_hook;
+    hooks.present_partial = present_partial_hook;
     hooks.ctx = &pc;
 
     App app;
@@ -442,6 +510,10 @@ int main(int argc, char **argv) {
     tap_u(&app, &pc, "list_qq_hot", 300, 198);
     CHECK(app.screen == SCREEN_LIST, "热榜进入目录");
     CHECK(pc.last_full == 0 && pc.full_frames == 0, "应用内进入目录不触发整屏带闪刷新");
+    CHECK(pc.partial_frames == 1, "进入热榜的加载遮罩只做 1 次局部刷新");
+    CHECK(pc.first_px == 91 && pc.first_py == 498 && pc.first_pw == 617 && pc.first_ph == 204,
+          "加载遮罩局部刷新区域为居中提示框（预览屏 91,498,617,204）");
+    CHECK(pc.partial_dirty_outside == 0, "加载遮罩局部刷新区域外像素与上一帧一致");
     CHECK(fake.n_qqrank == 1 && fake.n_qqch == 0, "进入腾讯热榜发起 1 次热榜请求");
     CHECK(app.items.n == 50, "热榜 50 条");
     CHECK(app.has_more == 0, "热榜无更多");
@@ -720,6 +792,9 @@ int main(int argc, char **argv) {
         CHECK(app.reader_index == 1 && app.reader_page == 0, "新文章从第 1 页开始");
     }
 
+    CHECK(pc.partial_frames >= 4, "进入列表/打开文章/换字体等加载遮罩均走局部刷新");
+    CHECK(pc.partial_dirty_outside == 0, "加载遮罩局部帧的刷新区域外像素均未变化");
+
     /* 4. 菜单「保存离线」 */
     tap_u(&app, &pc, "reader_menu_save", DOTS_X, DOTS_Y);
     tap_u(&app, &pc, "reader_saved", MENU_FONT_ROW_X, menu_row_cy(2));
@@ -966,8 +1041,7 @@ int main(int argc, char **argv) {
     {
         char p[1024];
         DisplayHooks noop;
-        noop.present = NULL;
-        noop.ctx = NULL;
+        memset(&noop, 0, sizeof(noop));
         App app2;
         snprintf(p, sizeof(p), "%s/settings.txt", home);
         write_file(p, "reader_font=130\n", strlen("reader_font=130\n"));
@@ -1013,8 +1087,7 @@ int main(int argc, char **argv) {
     {
         char p[1024], fp[1200], content[1600];
         DisplayHooks noop;
-        noop.present = NULL;
-        noop.ctx = NULL;
+        memset(&noop, 0, sizeof(noop));
         App app2;
         snprintf(fp, sizeof(fp), "%s/userfonts/SampleSong-Regular.otf", home);
         snprintf(p, sizeof(p), "%s/settings.txt", home);
@@ -1070,6 +1143,9 @@ int main(int argc, char **argv) {
         CHECK(app.screen == SCREEN_HOME, "回到书架准备退出");
     }
 
+    CHECK(pc.partial_frames >= 12, "全流程 12 处以上加载遮罩均为局部刷新（不整屏重绘）");
+    CHECK(pc.partial_dirty_outside == 0, "全流程所有局部刷新帧的区域外像素均与上一帧完全一致");
+
     /* 12. 返回键退出 */
     pc.label = "quit";
     app_key(&app, APP_KEY_BACK);
@@ -1077,6 +1153,7 @@ int main(int argc, char **argv) {
 
     app_free(&app);
     font_free(font);
+    free(pc.prev_px);
     printf("frames: %d, checks: %d passed, %d failed\n", pc.frames, g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

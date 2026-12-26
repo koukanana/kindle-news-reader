@@ -54,8 +54,12 @@ fi
 export NEWSREADER_HOME="$DATA"
 export NEWSREADER_APPDIR="$ROOT"
 export NEWSREADER_FONTS="$ROOT/fonts/noto"
-if [ -z "$NEWSREADER_FBINK" ] && [ -x /mnt/us/koreader/fbink ]; then
-  export NEWSREADER_FBINK=/mnt/us/koreader/fbink
+# FBInk 优先用应用自带的 /mnt/us/newsreader/bin/fbink（v1.1.12 起随包分发），
+# 老版本升级未带 fbink 时再回退到 KOReader 自带路径
+if [ -z "$NEWSREADER_FBINK" ]; then
+  for f in /mnt/us/newsreader/bin/fbink /mnt/us/koreader/fbink; do
+    if [ -x "$f" ]; then export NEWSREADER_FBINK="$f"; break; fi
+  done
 fi
 echo "---- $(date) start ----" >> "$LOG"
 "$BIN" >> "$LOG" 2>&1 &

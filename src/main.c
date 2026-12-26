@@ -139,6 +139,22 @@ static void cb_present(void *ctx, Canvas *c, int full) {
             c->h, full, t1 - t0, t2 - t1);
 }
 
+/* 局部刷新钩子（加载遮罩，v1.1.12）：只刷新 (x,y,w,h) 一块区域；帧日志记 partial=x,y,w,h 便于真机核对 */
+static void cb_present_partial(void *ctx, Canvas *c, int x, int y, int w, int h) {
+    PresentCtx *p = (PresentCtx *)ctx;
+    long long t0 = mono_ms();
+    fb_present_region(p->fb, c, x, y, w, h);
+    long long t1 = mono_ms();
+    p->frames++;
+    if (p->shot_dir && *p->shot_dir && p->frames <= p->shot_max) {
+        char path[768];
+        snprintf(path, sizeof(path), "%s/f%02d.png", p->shot_dir, p->frames);
+        canvas_write_png(c, path);
+    }
+    fprintf(stderr, "newsreader: frame #%d %dx%d partial=%d,%d,%d,%d fb=%lldms\n", p->frames, c->w,
+            c->h, x, y, w, h, t1 - t0);
+}
+
 static int has_fonts(const char *dir) {
     if (!dir || !*dir) return 0;
     char p[1024];
@@ -272,6 +288,7 @@ int main(int argc, char **argv) {
     if (pctx.shot_dir && *pctx.shot_dir) mkdir_p(pctx.shot_dir);
     DisplayHooks hooks;
     hooks.present = cb_present;
+    hooks.present_partial = cb_present_partial;
     hooks.ctx = &pctx;
     app_init(&app, w, h, font, home, net_fetch, NULL, hooks);
     app_inited = 1;
@@ -282,6 +299,9 @@ int main(int argc, char **argv) {
     long long prev_boot = boot_ms();
     long long prev_mono = mono_ms();
     long long prev_real = clock_ms(CLOCK_REALTIME);
+    /* PW4 内核 vDSO 跳变会周期性触发 sb>2000（已由 wake_from_suspend 忽略），
+     * 同类日志 60 秒内最多记一行，避免每个轮询周期都写一次 run.log（v1.1.12） */
+    long long last_skip_log = 0;
     if (prev_boot < 0) fprintf(stderr, "newsreader: CLOCK_BOOTTIME 不可用，待机唤醒检测关闭\n");
     while (!app.quit && !g_stop) {
         int prc = input_poll(input, 500, &app, cb_tap, cb_swipe, cb_key);
@@ -304,8 +324,12 @@ int main(int argc, char **argv) {
                         sb, sr);
                 app_on_resume(&app);
             } else if (sb > 2000) {
-                fprintf(stderr, "newsreader: 忽略可疑时钟跳变（boottime +%lld ms，realtime +%lld ms）\n",
-                        sb, sr);
+                if (last_skip_log == 0 || nm - last_skip_log >= 60000) {
+                    fprintf(stderr,
+                            "newsreader: 忽略可疑时钟跳变（boottime +%lld ms，realtime +%lld ms；同类 60 秒内不再重复记录）\n",
+                            sb, sr);
+                    last_skip_log = nm;
+                }
             }
         }
         prev_boot = nb;

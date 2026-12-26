@@ -47,6 +47,7 @@ cat > "$BIN" <<'EOF'
 #!/bin/sh
 echo "FAKE-STARTED pid=$$"
 echo "FAKE-TZ=${TZ:-unset}"
+echo "FAKE-FBINK=${NEWSREADER_FBINK:-unset}"
 if [ "${1:-}" = "stay" ]; then
   sleep 300 &
   child=$!
@@ -143,6 +144,24 @@ chmod +x "$FAKEBIN/date"
 PATH="$FAKEBIN:$PATH" sh "$ROOT/start_kual.sh"
 wait_started 5
 check "带分钟偏移导出为 POSIX TZ（+0759 → UTC-7:59）" "$(grep -c 'FAKE-TZ=UTC-7:59' "$LOG" 2>/dev/null || true)" "1"
+
+echo "== FBInk 查找优先级（应用自带 > KOReader 自带 > NEWSREADER_FBINK）"
+FB_BUNDLED=$ROOT/bin/fbink
+FB_KOREADER=$ROOT/no-koreader/fbink
+mkdir -p "$ROOT/no-koreader"
+: > "$FB_BUNDLED"; chmod +x "$FB_BUNDLED"
+: > "$FB_KOREADER"; chmod +x "$FB_KOREADER"
+sh "$ROOT/start_front.sh"
+wait_started 6
+check "优先使用应用自带 fbink" "$(grep -c "FAKE-FBINK=$FB_BUNDLED" "$LOG" 2>/dev/null || true)" "1"
+rm -f "$FB_BUNDLED"
+sh "$ROOT/start_kual.sh"
+wait_started 7
+check "自带缺失时回退到 KOReader fbink" "$(grep -c "FAKE-FBINK=$FB_KOREADER" "$LOG" 2>/dev/null || true)" "1"
+NEWSREADER_FBINK=/tmp/custom-fbink sh "$ROOT/start_front.sh"
+wait_started 8
+check "NEWSREADER_FBINK 显式指定最优先" "$(grep -c "FAKE-FBINK=/tmp/custom-fbink" "$LOG" 2>/dev/null || true)" "1"
+rm -f "$FB_KOREADER"
 
 printf 'scripts: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

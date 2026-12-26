@@ -36,6 +36,22 @@ void canvas_rect(Canvas *c, int x, int y, int w, int h, int gray) {
     for (int yy = y0; yy < y1; yy++) memset(c->px + (size_t)yy * c->w + x0, g, (size_t)(x1 - x0));
 }
 
+/* 圆角矩形在相对行 yy 处的水平内缩量（像素） */
+static int rr_inset(int yy, int h, int r) {
+    if (r <= 0) return 0;
+    if (yy < r) {
+        double dy = (double)(r - yy) - 0.5;
+        double dx = (double)r - sqrt((double)r * r - dy * dy);
+        return (int)ceil(dx);
+    }
+    if (yy >= h - r) {
+        double dy = (double)(yy - (h - r)) + 0.5;
+        double dx = (double)r - sqrt((double)r * r - dy * dy);
+        return (int)ceil(dx);
+    }
+    return 0;
+}
+
 void canvas_round_rect(Canvas *c, int x, int y, int w, int h, int r, int gray) {
     if (!c || !c->px || w <= 0 || h <= 0) return;
     if (r <= 0) {
@@ -47,20 +63,44 @@ void canvas_round_rect(Canvas *c, int x, int y, int w, int h, int r, int gray) {
     for (int yy = 0; yy < h; yy++) {
         int py = y + yy;
         if (py < 0 || py >= c->h) continue;
-        int inset = 0;
-        if (yy < r) {
-            double dy = (double)(r - yy) - 0.5;
-            double dx = (double)r - sqrt((double)r * r - dy * dy);
-            inset = (int)ceil(dx);
-        } else if (yy >= h - r) {
-            double dy = (double)(yy - (h - r)) + 0.5;
-            double dx = (double)r - sqrt((double)r * r - dy * dy);
-            inset = (int)ceil(dx);
-        }
+        int inset = rr_inset(yy, h, r);
         int x0 = x + inset, x1 = x + w - inset;
         if (x0 < 0) x0 = 0;
         if (x1 > c->w) x1 = c->w;
         if (x1 > x0) memset(c->px + (size_t)py * c->w + x0, (unsigned char)gray, (size_t)(x1 - x0));
+    }
+}
+
+/* 圆角矩形边框（只画描边、不填充内部）：厚度 t 像素，r 为外圆角半径 */
+void canvas_round_frame(Canvas *c, int x, int y, int w, int h, int r, int t, int gray) {
+    if (!c || !c->px || w <= 0 || h <= 0 || t <= 0) return;
+    if (t * 2 >= w || t * 2 >= h) {
+        canvas_round_rect(c, x, y, w, h, r, gray);
+        return;
+    }
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    int ir = r - t;
+    if (ir < 0) ir = 0;
+    int ih = h - 2 * t;
+    unsigned char g = (unsigned char)gray;
+    for (int yy = 0; yy < h; yy++) {
+        int py = y + yy;
+        if (py < 0 || py >= c->h) continue;
+        int oi = rr_inset(yy, h, r);
+        int oL = x + oi, oR = x + w - oi; /* 外轮廓 [oL, oR) */
+        unsigned char *row = c->px + (size_t)py * c->w;
+        if (yy < t || yy >= h - t) {
+            int x0 = oL < 0 ? 0 : oL, x1 = oR > c->w ? c->w : oR;
+            if (x1 > x0) memset(row + x0, g, (size_t)(x1 - x0));
+            continue;
+        }
+        int ii = rr_inset(yy - t, ih, ir);
+        int iL = x + t + ii, iR = x + w - t - ii; /* 内轮廓 [iL, iR) */
+        int lx0 = oL < 0 ? 0 : oL, lx1 = iL > c->w ? c->w : iL;
+        if (lx1 > lx0) memset(row + lx0, g, (size_t)(lx1 - lx0));
+        int rx0 = iR < 0 ? 0 : iR, rx1 = oR > c->w ? c->w : oR;
+        if (rx1 > rx0) memset(row + rx0, g, (size_t)(rx1 - rx0));
     }
 }
 

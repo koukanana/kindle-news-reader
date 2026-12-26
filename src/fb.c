@@ -37,7 +37,7 @@ struct FBDev {
 
 static int file_executable(const char *path) { return path && *path && access(path, X_OK) == 0; }
 
-/* 查找 FBInk：显式路径 > 常见安装位置 > 交给 execvp 在 PATH 中找 */
+/* 查找 FBInk：显式路径 > 应用自带 > 常见安装位置 > 交给 execvp 在 PATH 中找 */
 static void locate_fbink(FBDev *fb) {
     const char *env = getenv("NEWSREADER_FBINK");
     if (env && *env) {
@@ -45,6 +45,7 @@ static void locate_fbink(FBDev *fb) {
         return;
     }
     static const char *const cands[] = {
+        "/mnt/us/newsreader/bin/fbink", /* v1.1.12 起随应用打包，无需安装 KOReader */
         "/mnt/us/koreader/fbink",
         "/mnt/us/extensions/fbink/bin/fbink",
         "/mnt/us/extensions/FBInk/bin/fbink",
@@ -155,7 +156,8 @@ static void fb_copy(FBDev *fb, const Canvas *c) {
     }
 }
 
-/* 调用 `fbink -W <mode> [-f] -s` 刷新整屏（不依赖 FBInk 库 ABI，只走 CLI）
+/* 调用 `fbink -W <mode> [-f] -s [top=T,left=L,width=W,height=H]` 刷新整屏或指定矩形
+ * （不依赖 FBInk 库 ABI，只走 CLI；rect 为 NULL 时整屏）
  *
  * 波形选择（真机 PW4 验证）：
  * - 翻页等局部变化此前用 DU 无闪刷新，但 FBInk 在 PW4 上 DU 整屏 `-s` 实际不更新画面
@@ -166,7 +168,7 @@ static void fb_copy(FBDev *fb, const Canvas *c) {
  * - 应用内跳转（含启动首帧）/翻页/弹层一律不带 -f 黑闪，也不使用整屏闪刷波形；
  *   只有待机唤醒（full=1）保留带闪 GC16，用于彻底清掉唤醒白屏/旧残影。
  */
-static void fb_refresh(FBDev *fb, const char *mode, int flash) {
+static void fb_refresh(FBDev *fb, const char *mode, int flash, const int *rect) {
     if (!fb->fbink) return;
     pid_t pid = fork();
     if (pid < 0) return;
@@ -177,13 +179,20 @@ static void fb_refresh(FBDev *fb, const char *mode, int flash) {
             dup2(devnull, STDERR_FILENO);
             if (devnull > STDERR_FILENO) close(devnull);
         }
-        char *argv[8];
+        char *argv[10];
         int n = 0;
+        char region[64];
         argv[n++] = fb->fbink;
         argv[n++] = "-W";
         argv[n++] = (char *)mode;
         if (flash) argv[n++] = "-f";
         argv[n++] = "-s";
+        if (rect) {
+            /* FBInk 参数顺序为 top,left,width,height；Kindle 上不做旋转换算，与帧缓冲像素坐标一致 */
+            snprintf(region, sizeof(region), "top=%d,left=%d,width=%d,height=%d", rect[1], rect[0],
+                     rect[2], rect[3]);
+            argv[n++] = region;
+        }
         argv[n] = NULL;
         execvp(argv[0], argv);
         _exit(127);
@@ -196,8 +205,8 @@ static void fb_refresh(FBDev *fb, const char *mode, int flash) {
             fb->warned = 1;
             int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
             fprintf(stderr,
-                    "newsreader: fbink 刷新失败（%s，退出码 %d，mode=%s）。请确认设备已安装 FBInk（如 KOReader 自带），"
-                    "或设置 NEWSREADER_FBINK 指向 fbink 可执行文件\n",
+                    "newsreader: fbink 刷新失败（%s，退出码 %d，mode=%s）。请确认 /mnt/us/newsreader/bin/fbink "
+                    "存在且可执行，或设置 NEWSREADER_FBINK 指向 fbink 可执行文件\n",
                     fb->fbink ? fb->fbink : "fbink", code, mode);
         }
     }
@@ -214,10 +223,32 @@ void fb_present(void *ctx, Canvas *c, int full) {
     fb_copy(fb, c);
     if (full) {
         fb->partials = 0;
-        fb_refresh(fb, env_mode("NEWSREADER_FULL_MODE", "GC16"), 1);
+        fb_refresh(fb, env_mode("NEWSREADER_FULL_MODE", "GC16"), 1, NULL);
     } else {
         fb->partials++;
         /* 每 10 次交互也用同一无闪波形整屏重绘一次，清残影但不黑闪 */
-        fb_refresh(fb, env_mode("NEWSREADER_PAGE_MODE", "REAGL"), 0);
+        fb_refresh(fb, env_mode("NEWSREADER_PAGE_MODE", "REAGL"), 0, NULL);
     }
+}
+
+/* 局部刷新：写入整幅画布后只让墨水屏控制器刷新 (x,y,w,h) 这一块（像素坐标，左上原点）。
+ * 用于「加载中」遮罩：只重绘居中提示框，屏幕其余部分保持不动，不会整屏闪一下。
+ * 波形默认 REAGL（与页面刷新同一无闪波形，保留灰度字抗锯齿），可用 NEWSREADER_LOADING_MODE 覆盖。
+ * FBInk 要求矩形完全落在屏幕内，越界会被裁到屏幕范围；过小/非法则退回整屏刷新。 */
+void fb_present_region(void *ctx, Canvas *c, int x, int y, int w, int h) {
+    FBDev *fb = (FBDev *)ctx;
+    if (!fb || !c || !c->px) return;
+    int cw = fb->w < c->w ? fb->w : c->w;
+    int ch = fb->h < c->h ? fb->h : c->h;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > cw) w = cw - x;
+    if (y + h > ch) h = ch - y;
+    fb_copy(fb, c);
+    if (w <= 1 || h <= 1) {
+        fb_refresh(fb, env_mode("NEWSREADER_PAGE_MODE", "REAGL"), 0, NULL);
+        return;
+    }
+    int rect[4] = {x, y, w, h};
+    fb_refresh(fb, env_mode("NEWSREADER_LOADING_MODE", "REAGL"), 0, rect);
 }

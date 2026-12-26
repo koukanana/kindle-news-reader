@@ -8,6 +8,7 @@
 | **stb_truetype.h** | `vendor/stb_truetype.h` | 公有领域 / MIT（见文件头） | TrueType/OpenType 字形光栅化，用于渲染 Noto Sans SC OTF |
 | **Noto Sans SC** Regular / Bold | `fonts/noto/NotoSansSC-*.otf`（许可全文 `fonts/noto/LICENSE`） | SIL Open Font License 1.1 | 界面与正文字体（思源黑体） |
 | **Mozilla CA 证书包** | `vendor/cacert.pem`，嵌入为 `src/ca_bundle.c` | Mozilla Public License 2.0 | 取自 curl 项目的 CA 根证书，用于 HTTPS 证书校验 |
+| **FBInk**（`fbink` 可执行文件，取自 KOReader v2026.07.1 的 Kindle 分发版） | `vendor/fbink/fbink`（许可全文 `vendor/fbink/COPYING`），打包到 `newsreader/bin/fbink` | GNU GPL v3.0 | 向 Kindle 墨水屏控制器发送刷新请求（`src/fb.c` 只通过命令行调用：`fbink -W <waveform> [-f] -s`）；源码见 <https://github.com/NiLuJe/FBInk> |
 
 ## 接口与内容
 

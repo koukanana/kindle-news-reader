@@ -82,6 +82,9 @@ typedef struct {
 
 typedef struct {
     void (*present)(void *ctx, Canvas *c, int full);
+    /* 可选（v1.1.12）：只把画布上一个矩形区域（像素坐标，左上原点）刷到屏幕。
+     * 用于「加载中」遮罩这类仅局部变化的帧；为 NULL 时退回整屏 present。 */
+    void (*present_partial)(void *ctx, Canvas *c, int x, int y, int w, int h);
     void *ctx;
 } DisplayHooks;
 
@@ -96,8 +99,14 @@ typedef struct App {
 
     int screen;
     int modal; /* 0 无，1 加载中，2 消息 */
+    int loading_partial; /* modal=1 的这一帧是否只是叠在当前已显示画面上的遮罩（可局部刷新） */
     char *modal_text;
     char *toast;
+    /* 上一帧 toast 的像素范围：从有 toast 的画面切到加载遮罩时，把「消失的 toast」并入局部刷新区域 */
+    int toast_rect_valid, toast_rect_x, toast_rect_y, toast_rect_w, toast_rect_h;
+    /* 上一帧已呈现画布的快照（与 canvas 同尺寸）：局部刷新前逐像素校验遮罩区域外未变，变了就退回整屏无闪刷新 */
+    unsigned char *prev_px;
+    int prev_valid;
     int quit;
     int need_full;
 

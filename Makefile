@@ -150,6 +150,7 @@ package:
 	mkdir -p $(DIST)/newsreader/bin $(DIST)/newsreader/fonts/noto $(DIST)/newsreader/data \
 	         $(DIST)/extensions/newsreader/bin $(DIST)/documents
 	cp "$(BIN)" $(DIST)/newsreader/bin/newsreader-native
+	cp vendor/fbink/fbink $(DIST)/newsreader/bin/fbink
 	cp fonts/noto/NotoSansSC-Regular.otf fonts/noto/NotoSansSC-Bold.otf fonts/noto/LICENSE \
 	   $(DIST)/newsreader/fonts/noto/
 	cp package/newsreader/start.sh package/newsreader/diag.sh package/newsreader/icon.png $(DIST)/newsreader/
@@ -158,8 +159,8 @@ package:
 	   $(DIST)/extensions/newsreader/bin/
 	cp package/documents/新闻.sh $(DIST)/documents/
 	@if [ -f build/nr-probe ]; then cp build/nr-probe $(DIST)/newsreader/bin/nr-probe; fi
-	chmod +x $(DIST)/newsreader/bin/newsreader-native $(DIST)/newsreader/start.sh \
-	         $(DIST)/newsreader/diag.sh $(DIST)/extensions/newsreader/bin/*.sh
+	chmod 755 $(DIST)/newsreader/bin/newsreader-native $(DIST)/newsreader/bin/fbink $(DIST)/newsreader/start.sh \
+	          $(DIST)/newsreader/diag.sh $(DIST)/extensions/newsreader/bin/*.sh
 	@echo "打包完成：$(DIST)"
 	@echo "把 $(DIST)/ 下的 newsreader、extensions、documents/新闻.sh 拷到 Kindle USB 根目录（/mnt/us）"
 

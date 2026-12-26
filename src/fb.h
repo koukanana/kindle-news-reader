@@ -1,4 +1,4 @@
-/* Kindle 显示输出：/dev/fb0 写入 + FBInk CLI 刷新（整屏 GC16 闪刷 / DU 翻页快刷） */
+/* Kindle 显示输出：/dev/fb0 写入 + FBInk CLI 刷新（应用内 REAGL 整屏；加载遮罩局部区域刷新） */
 #ifndef NR_FB_H
 #define NR_FB_H
 
@@ -12,5 +12,7 @@ void fb_close(FBDev *fb);
 void fb_size(const FBDev *fb, int *w, int *h);
 /* DisplayHooks.present 实现：把画布写进帧缓冲并触发一次刷新 */
 void fb_present(void *ctx, Canvas *c, int full);
+/* DisplayHooks.present_partial 实现：把画布写进帧缓冲后只刷新 (x,y,w,h) 这一矩形区域 */
+void fb_present_region(void *ctx, Canvas *c, int x, int y, int w, int h);
 
 #endif
