@@ -60,6 +60,7 @@ static void modal_set(App *a, int modal, const char *fmt, va_list ap) {
     a->modal_text = xstrdup(buf);
     a->modal = modal;
     a->need_full = 0;
+    a->loading_partial = 0;
 }
 
 static void modal_loading(App *a, const char *fmt, ...) {
@@ -67,6 +68,17 @@ static void modal_loading(App *a, const char *fmt, ...) {
     va_start(ap, fmt);
     modal_set(a, 1, fmt, ap);
     va_end(ap);
+}
+
+/* 纯叠加式「加载中」：底层页面状态没变，新一帧 = 当前已显示画面 + 居中加载框，
+ * 因此只刷加载框那一小块（v1.1.12 局部刷新）。用于网络请求与加载字体等遮罩；
+ * 若加载的同时底层页面内容也变了（如切到「字体」标签并扫描字库），仍用 modal_loading 整屏刷新。 */
+static void modal_loading_overlay(App *a, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    modal_set(a, 1, fmt, ap);
+    va_end(ap);
+    a->loading_partial = 1;
 }
 
 static void modal_message(App *a, const char *fmt, ...) {
@@ -787,7 +799,7 @@ static void open_feed(App *a, const Feed *feed, int from) {
     /* 每次进入热榜/板块都先清掉旧列表与旧阅读状态，重新请求第一页最新资源 */
     reset_list_cache(a);
     reset_reader(a);
-    modal_loading(a, "%s", feed->title ? feed->title : "正在加载…");
+    modal_loading_overlay(a, "%s", feed->title ? feed->title : "正在加载…");
     app_render(a);
     Cursor c;
     memset(&c, 0, sizeof(c));
@@ -843,7 +855,7 @@ static void load_more(App *a) {
         app_render(a);
         return;
     }
-    modal_loading(a, "%s", a->list_title ? a->list_title : "正在加载更多…");
+    modal_loading_overlay(a, "%s", a->list_title ? a->list_title : "正在加载更多…");
     app_render(a);
     int before = a->items.n;
     ItemList out;
@@ -880,7 +892,7 @@ static void open_article(App *a, int idx) {
     const char *kind = item->kind ? item->kind : "";
     int needs_net = strcmp(kind, "tt_micro") != 0 && strcmp(kind, "offline") != 0;
     if (needs_net) {
-        modal_loading(a, "正在加载正文…");
+        modal_loading_overlay(a, "正在加载正文…");
         app_render(a);
     }
     Doc doc;
@@ -919,7 +931,7 @@ static void article_nav(App *a, int delta) {
             app_render(a);
             return;
         }
-        modal_loading(a, "正在加载更多…");
+        modal_loading_overlay(a, "正在加载更多…");
         app_render(a);
         int before = a->items.n;
         ItemList out;
@@ -1212,7 +1224,7 @@ static void app_dispatch(App *a, int action, int arg) {
             }
             char *ename = xstrdup(e->name ? e->name : "");
             a->reader_panel = 2;
-            modal_loading(a, "正在加载字体…");
+            modal_loading_overlay(a, "正在加载字体…");
             app_render(a);
             int rc = apply_font_face(a, arg);
             modal_close(a);
@@ -1298,17 +1310,24 @@ static void draw_bottom_pager(App *a, int prev_action, int next_action, int page
 /* 渲染：书架                                                            */
 /* ------------------------------------------------------------------ */
 
+/* 描边线宽：设计单位换算为像素，至少 min_px 像素 */
+static int line_px(const Ui *ui, float u, int min_px) {
+    int t = ui_u(ui, u);
+    return t < min_px ? min_px : t;
+}
+
+/* 书架卡片：白底 + 灰色圆角边框（不再用灰色背景块）；左侧来源徽标为黑边黑字方框 */
 static void draw_card(App *a, int y, const char *badge, const char *title, const char *sub,
                       int action, int arg) {
     Canvas *c = &a->canvas;
     Ui *ui = &a->ui;
     int x = PAGE_M, w = CONTENT_W, h = 92;
-    canvas_round_rect(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)w),
-                      ui_u(ui, (float)h), ui_u(ui, 16), G_CARD);
+    canvas_round_frame(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)w),
+                       ui_u(ui, (float)h), ui_u(ui, 16), line_px(ui, 1.0f, 1), G_LINE);
     int bx = x + 20, by = y + 24, bs = 44;
-    canvas_round_rect(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bs),
-                      ui_u(ui, (float)bs), ui_u(ui, 10), G_INK);
-    ui_text_center(ui, bx + bs / 2, by + 31, badge, -1, 24, 1, 255);
+    canvas_round_frame(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bs),
+                       ui_u(ui, (float)bs), ui_u(ui, 10), line_px(ui, 2.0f, 2), G_INK);
+    ui_text_center(ui, bx + bs / 2, by + 31, badge, -1, 24, 1, G_INK);
     a_text(a, x + 82, y + 40, title, 28, 1, G_INK);
     ui_text_ellipsis(ui, x + 82, y + 69, sub, 18, 0, G_SUB, w - 82 - 34);
     ui_text_right(ui, x + w - 18, y + 58, "›", -1, 32, 0, G_MUTED);
@@ -1398,10 +1417,13 @@ static void draw_channels(App *a) {
     int tx[2] = {PAGE_M, 600 - PAGE_M - tw};
     for (int i = 0; i < 2; i++) {
         int active = (i == tab);
-        canvas_round_rect(c, ui_u(ui, (float)tx[i]), ui_u(ui, (float)ty), ui_u(ui, (float)tw),
-                          ui_u(ui, (float)th), ui_u(ui, (float)(th / 2)), active ? G_INK : G_CARD);
+        /* 切换按钮：无背景块；选中 = 粗黑边框 + 粗体字，未选中 = 细灰边框 + 常规字 */
+        canvas_round_frame(c, ui_u(ui, (float)tx[i]), ui_u(ui, (float)ty), ui_u(ui, (float)tw),
+                           ui_u(ui, (float)th), ui_u(ui, (float)(th / 2)),
+                           active ? line_px(ui, 2.0f, 2) : line_px(ui, 1.0f, 1),
+                           active ? G_INK : G_LINE);
         ui_text_center(ui, tx[i] + tw / 2, ty + 32, i == 0 ? "腾讯新闻" : "今日头条", -1, 22,
-                       active ? 1 : 0, active ? 255 : G_SUB);
+                       active ? 1 : 0, G_INK);
         add_hit(a, tx[i], ty, tw, th, ACT_CHANNELS_TAB, i);
     }
 
@@ -1423,8 +1445,9 @@ static void draw_channels(App *a) {
         int col = k % 2, row = k / 2;
         int x = PAGE_M + col * (cellw + gap);
         int y = gtop + row * (cellh + gap);
-        canvas_round_rect(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)cellw),
-                          ui_u(ui, (float)cellh), ui_u(ui, 14), G_CARD);
+        /* 板块格子：白底 + 灰色圆角边框 */
+        canvas_round_frame(c, ui_u(ui, (float)x), ui_u(ui, (float)y), ui_u(ui, (float)cellw),
+                           ui_u(ui, (float)cellh), ui_u(ui, 14), line_px(ui, 1.0f, 1), G_LINE);
         char num[16];
         snprintf(num, sizeof(num), "%02d", start + k + 1);
         a_text(a, x + 18, y + 30, num, 16, 0, G_MUTED);
@@ -1638,10 +1661,11 @@ static void draw_settings_chrome(App *a, int x, int y, int w, int h) {
     for (int i = 0; i < SETTINGS_TABS_N; i++) {
         int tx = x0 + i * tw;
         int sel = (i == tab);
-        if (sel)
-            canvas_round_rect(c, ui_u(ui, (float)(tx + 3)), ui_u(ui, (float)(ty + 3)),
-                              ui_u(ui, (float)(tw - 6)), ui_u(ui, (float)(SETTINGS_TABS_H - 6)),
-                              ui_u(ui, 12), G_CARD);
+        /* 与板块页切换按钮同一描边风格：选中 = 黑粗边 + 粗体，未选中 = 灰细边 + 常规，不用底色块 */
+        canvas_round_frame(c, ui_u(ui, (float)(tx + 3)), ui_u(ui, (float)(ty + 3)),
+                           ui_u(ui, (float)(tw - 6)), ui_u(ui, (float)(SETTINGS_TABS_H - 6)),
+                           ui_u(ui, 12), sel ? line_px(ui, 2.0f, 2) : line_px(ui, 1.0f, 1),
+                           sel ? G_INK : G_LINE);
         ui_text_center(ui, tx + tw / 2, ty + 30, SETTINGS_TAB_NAMES[i], -1, 20, sel ? 1 : 0, G_INK);
         add_hit(a, tx, ty - 2, tw, SETTINGS_TABS_H + 4, ACT_SETTINGS_TAB, i);
     }
@@ -1665,9 +1689,9 @@ static void draw_settings_size_tab(App *a, int x, int y, int w, int h) {
         int ry = start + i * row_h;
         int sel = (pct == a->font_pct);
         if (sel)
-            canvas_round_rect(c, ui_u(ui, (float)(x + 12)), ui_u(ui, (float)(ry + 3)),
-                              ui_u(ui, (float)(w - 24)), ui_u(ui, (float)(row_h - 6)),
-                              ui_u(ui, 10), G_CARD);
+            canvas_round_frame(c, ui_u(ui, (float)(x + 12)), ui_u(ui, (float)(ry + 3)),
+                               ui_u(ui, (float)(w - 24)), ui_u(ui, (float)(row_h - 6)),
+                               ui_u(ui, 10), line_px(ui, 1.5f, 2), G_INK);
         char label[16];
         snprintf(label, sizeof(label), "%d%%", pct);
         int mid = ry + row_h / 2;
@@ -1680,9 +1704,9 @@ static void draw_settings_size_tab(App *a, int x, int y, int w, int h) {
         if (sel) {
             int bw = 56, bh = 28;
             int bx = x + w - 24 - bw, by = mid - bh / 2;
-            canvas_round_rect(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bw),
-                              ui_u(ui, (float)bh), ui_u(ui, 14), G_INK);
-            ui_text_center(ui, bx + bw / 2, by + 20, "当前", -1, 16, 1, 255);
+            canvas_round_frame(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bw),
+                               ui_u(ui, (float)bh), ui_u(ui, 14), line_px(ui, 1.5f, 2), G_INK);
+            ui_text_center(ui, bx + bw / 2, by + 20, "当前", -1, 16, 1, G_INK);
         }
         add_hit(a, x + 8, ry + 1, w - 16, row_h - 2, ACT_FONT_PICK, pct);
     }
@@ -1703,9 +1727,9 @@ static void draw_settings_weight_tab(App *a, int x, int y, int w, int h) {
         int ry = start + wi * row_h;
         int sel = (wi == a->font_weight);
         if (sel)
-            canvas_round_rect(c, ui_u(ui, (float)(x + 12)), ui_u(ui, (float)(ry + 3)),
-                              ui_u(ui, (float)(w - 24)), ui_u(ui, (float)(row_h - 6)),
-                              ui_u(ui, 10), G_CARD);
+            canvas_round_frame(c, ui_u(ui, (float)(x + 12)), ui_u(ui, (float)(ry + 3)),
+                               ui_u(ui, (float)(w - 24)), ui_u(ui, (float)(row_h - 6)),
+                               ui_u(ui, 10), line_px(ui, 1.5f, 2), G_INK);
         int mid = ry + row_h / 2;
         a_text(a, x + 34, mid + 7, font_weight_name(wi), 22, 1, G_INK);
         int bu = body_u;
@@ -1717,9 +1741,9 @@ static void draw_settings_weight_tab(App *a, int x, int y, int w, int h) {
         if (sel) {
             int bw = 56, bh = 28;
             int bx = x + w - 24 - bw, by = mid - bh / 2;
-            canvas_round_rect(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bw),
-                              ui_u(ui, (float)bh), ui_u(ui, 14), G_INK);
-            ui_text_center(ui, bx + bw / 2, by + 20, "当前", -1, 16, 1, 255);
+            canvas_round_frame(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bw),
+                               ui_u(ui, (float)bh), ui_u(ui, 14), line_px(ui, 1.5f, 2), G_INK);
+            ui_text_center(ui, bx + bw / 2, by + 20, "当前", -1, 16, 1, G_INK);
         }
         add_hit(a, x + 8, ry + 1, w - 16, row_h - 2, ACT_FONT_WEIGHT_PICK, wi);
     }
@@ -1756,9 +1780,9 @@ static void draw_settings_font_tab(App *a, int x, int y, int w, int h) {
         int ry = list_top + k * row_h;
         int current = (a->font_path && strcmp(e->path, a->font_path) == 0);
         if (current)
-            canvas_round_rect(c, ui_u(ui, (float)(x + 12)), ui_u(ui, (float)(ry + 2)),
-                              ui_u(ui, (float)(w - 24)), ui_u(ui, (float)(row_h - 4)),
-                              ui_u(ui, 10), G_CARD);
+            canvas_round_frame(c, ui_u(ui, (float)(x + 12)), ui_u(ui, (float)(ry + 2)),
+                               ui_u(ui, (float)(w - 24)), ui_u(ui, (float)(row_h - 4)),
+                               ui_u(ui, 10), line_px(ui, 1.5f, 2), G_INK);
         int mid = ry + row_h / 2;
         int name_base = mid - 4;
         int meta_base = mid + 19;
@@ -1772,9 +1796,9 @@ static void draw_settings_font_tab(App *a, int x, int y, int w, int h) {
         if (current) {
             int bw = 56, bh = 26;
             int bx = x + w - 22 - bw, by = mid - bh / 2;
-            canvas_round_rect(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bw),
-                              ui_u(ui, (float)bh), ui_u(ui, 13), G_INK);
-            ui_text_center(ui, bx + bw / 2, by + 19, "当前", -1, 15, 1, 255);
+            canvas_round_frame(c, ui_u(ui, (float)bx), ui_u(ui, (float)by), ui_u(ui, (float)bw),
+                               ui_u(ui, (float)bh), ui_u(ui, 13), line_px(ui, 1.5f, 2), G_INK);
+            ui_text_center(ui, bx + bw / 2, by + 19, "当前", -1, 15, 1, G_INK);
         }
         add_hit(a, x + 8, ry + 1, w - 16, row_h - 2, ACT_FONT_FACE_PICK, idx);
     }
@@ -1873,6 +1897,14 @@ static void draw_toast(App *a) {
     int baseline = y + h / 2 + (int)lroundf((float)px * 0.35f);
     int tx = (c->w - drawn_w) / 2;
     ui_draw_line_fitted(ui, tx, baseline, a->toast, px, 0, 255, drawn_w, 1);
+    /* 记录本帧 toast 的像素范围（含 1px 余量），供下一帧局部刷新时清掉旧 toast */
+    a->toast_rect_valid = 1;
+    a->toast_rect_x = x > 0 ? x - 1 : 0;
+    a->toast_rect_y = y > 0 ? y - 1 : 0;
+    int rx1 = x + box_w < c->w ? x + box_w : c->w - 1;
+    int ry1 = y + h < c->h ? y + h : c->h - 1;
+    a->toast_rect_w = rx1 - a->toast_rect_x + 1;
+    a->toast_rect_h = ry1 - a->toast_rect_y + 1;
 }
 
 static void draw_modal(App *a) {
@@ -1949,6 +1981,9 @@ void app_init(App *a, int w, int h, Font *font, const char *home, FetchFn fetch,
               DisplayHooks display) {
     memset(a, 0, sizeof(*a));
     canvas_init(&a->canvas, w, h);
+    /* 局部刷新校验用的上一帧快照（1.5 MB 左右，失败时退回整屏刷新即可） */
+    a->prev_px = (unsigned char *)malloc((size_t)w * (size_t)h);
+    a->prev_valid = 0;
     a->font = font;
     font_set_fallback(font); /* 自定义字体缺字时回退到传入的内置字体 */
     ui_init(&a->ui, &a->canvas, font);
@@ -1976,6 +2011,8 @@ void app_init(App *a, int w, int h, Font *font, const char *home, FetchFn fetch,
 
 void app_free(App *a) {
     if (!a) return;
+    free(a->prev_px);
+    a->prev_px = NULL;
     free(a->modal_text);
     free(a->toast);
     free(a->hits);
@@ -2079,6 +2116,25 @@ void app_tick(App *a) {
     app_render(a);
 }
 
+/* 画布在矩形 (rx,ry,rw,rh) 之外是否与上一帧快照逐像素一致（局部刷新安全前提） */
+static int canvas_same_outside(const Canvas *c, const unsigned char *prev, int rx, int ry, int rw,
+                               int rh) {
+    if (!prev) return 0;
+    for (int y = 0; y < c->h; y++) {
+        int inside_row = y >= ry && y < ry + rh;
+        const unsigned char *cur = c->px + (size_t)y * c->w;
+        const unsigned char *old = prev + (size_t)y * c->w;
+        if (!inside_row) {
+            if (memcmp(cur, old, (size_t)c->w) != 0) return 0;
+        } else {
+            if (rx > 0 && memcmp(cur, old, (size_t)rx) != 0) return 0;
+            int right = rx + rw;
+            if (right < c->w && memcmp(cur + right, old + right, (size_t)(c->w - right)) != 0) return 0;
+        }
+    }
+    return 1;
+}
+
 void app_render(App *a) {
     ui_init(&a->ui, &a->canvas, a->font);
     canvas_clear(&a->canvas, G_PAPER);
@@ -2099,11 +2155,49 @@ void app_render(App *a) {
             draw_home(a);
             break;
     }
+    /* 上一帧 toast 的范围（用于判断这一帧是否需要顺带清掉它） */
+    int old_toast_valid = a->toast_rect_valid;
+    int ox = a->toast_rect_x, oy = a->toast_rect_y, ow = a->toast_rect_w, oh = a->toast_rect_h;
+    a->toast_rect_valid = 0;
     if (a->toast && *a->toast) draw_toast(a);
     if (a->modal) draw_modal(a);
     int full = a->need_full;
     a->need_full = 0;
-    if (a->display.present) a->display.present(a->display.ctx, &a->canvas, full);
+    int lpartial = a->loading_partial;
+    a->loading_partial = 0;
+    int presented_partial = 0;
+    if (!full && a->modal == 1 && lpartial && a->display.present_partial && a->prev_valid &&
+        a->prev_px) {
+        /* 只刷居中加载框（460×150 设计单位）所在的一块，连同上一帧可能残留的 toast 区域；
+         * 刷新前逐像素确认区域外与上一帧完全一致（菜单收起、列表被清空等变化会退回整屏刷新） */
+        int hu = app_hu(a);
+        int bx = (600 - 460) / 2, by = (hu - 150) / 2;
+        int x0 = ui_u(&a->ui, (float)bx) - 2, y0 = ui_u(&a->ui, (float)by) - 2;
+        int x1 = ui_u(&a->ui, (float)bx) + ui_u(&a->ui, 460.0f) + 2;
+        int y1 = ui_u(&a->ui, (float)by) + ui_u(&a->ui, 150.0f) + 2;
+        if (old_toast_valid) {
+            if (ox < x0) x0 = ox;
+            if (oy < y0) y0 = oy;
+            if (ox + ow > x1) x1 = ox + ow;
+            if (oy + oh > y1) y1 = oy + oh;
+        }
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > a->canvas.w) x1 = a->canvas.w;
+        if (y1 > a->canvas.h) y1 = a->canvas.h;
+        if (x1 - x0 > 1 && y1 - y0 > 1 &&
+            canvas_same_outside(&a->canvas, a->prev_px, x0, y0, x1 - x0, y1 - y0)) {
+            a->display.present_partial(a->display.ctx, &a->canvas, x0, y0, x1 - x0, y1 - y0);
+            presented_partial = 1;
+        }
+    }
+    if (!presented_partial && a->display.present) {
+        a->display.present(a->display.ctx, &a->canvas, full);
+    }
+    if (a->prev_px) {
+        memcpy(a->prev_px, a->canvas.px, (size_t)a->canvas.w * (size_t)a->canvas.h);
+        a->prev_valid = 1;
+    }
 }
 
 void app_tap(App *a, int x, int y) {

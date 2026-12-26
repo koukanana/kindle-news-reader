@@ -614,6 +614,28 @@ static void test_wake_detection(void) {
     CHECK(wake_from_suspend(2500, 500, 2500) == 0, "不足 2s 的挂起不触发唤醒");
 }
 
+static void test_canvas_round_frame(void) {
+    Canvas c;
+    canvas_init(&c, 100, 60);
+    canvas_clear(&c, 255);
+    /* 只描边不填充：边线为 200，内部保持 255 白底，圆角外角不落墨 */
+    canvas_round_frame(&c, 10, 10, 80, 40, 12, 3, 200);
+    CHECK(c.px[10 * c.w + 50] == 200, "round_frame 顶边着陆");
+    CHECK(c.px[49 * c.w + 50] == 200, "round_frame 底边着陆");
+    CHECK(c.px[30 * c.w + 10] == 200, "round_frame 左边着陆");
+    CHECK(c.px[30 * c.w + 89] == 200, "round_frame 右边着陆");
+    CHECK(c.px[30 * c.w + 50] == 255, "round_frame 内部不填充");
+    CHECK(c.px[10 * c.w + 10] == 255, "round_frame 圆角外侧不落墨");
+    CHECK(c.px[10 * c.w + 9] == 255, "round_frame 左侧外不落墨");
+    /* 线宽 3：距顶边 3 像素的内侧已是白底 */
+    CHECK(c.px[13 * c.w + 50] == 255, "round_frame 线宽 3 不越界");
+    /* 线宽过大时退化为实心圆角矩形 */
+    canvas_clear(&c, 255);
+    canvas_round_frame(&c, 10, 10, 20, 20, 4, 12, 0);
+    CHECK(c.px[20 * c.w + 20] == 0, "round_frame 线宽过大退化为实心");
+    canvas_free(&c);
+}
+
 int main(void) {
     setenv("TZ", "Asia/Shanghai", 1);
     tzset();
@@ -625,6 +647,7 @@ int main(void) {
     test_font_catalog();
     test_request_no_cache();
     test_wake_detection();
+    test_canvas_round_frame();
     printf("\n%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

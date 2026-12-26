@@ -22,7 +22,9 @@ mkdir -p "$DATA"
   echo "-- /proc/net/wireless --"; cat /proc/net/wireless 2>&1
   echo "-- /proc/net/dev --"; cat /proc/net/dev 2>&1
   echo "-- /sys/class/net --"; ls /sys/class/net 2>&1
-  echo "-- fbink help --"; /mnt/us/koreader/fbink -h 2>&1 | head -30
+  echo "-- fbink help --"
+  FB="$ROOT/bin/fbink"; [ -x "$FB" ] || FB=/mnt/us/koreader/fbink
+  "$FB" -h 2>&1 | head -30
   echo "-- nr-probe --"
   "$ROOT/bin/nr-probe" 2>&1
   echo "-- ls -la \$ROOT --"; ls -la "$ROOT" "$ROOT/bin" 2>&1
